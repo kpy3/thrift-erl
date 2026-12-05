@@ -39,6 +39,7 @@
     sequence_encode_elements_form_test/0,
     sequence_decode_elements_form_test/0,
     map_decode_pairs_form_test/0,
+    ok_steps_test/0,
     base_field_clauses_binary_int_test/0,
     base_field_clauses_binary_bool_test/0,
     base_field_clauses_compact_int_test/0,
@@ -499,6 +500,61 @@ map_decode_pairs_form_test() ->
                     thrift_generator_codec_ast:other_clause("OtherPairK"),
                     thrift_generator_codec_ast:other_clause("OtherPairV")
                 )}
+        )
+    ),
+    ok.
+
+ok_steps_test() ->
+    %% no step: the inner expression is the whole chain
+    Size = thrift_generator_codec_ast:v("Size"),
+    Inner = thrift_generator_codec_ast:ok_t(Size),
+    ?assertEqual(Inner, thrift_generator_codec_ast:ok_steps([], Inner)),
+    %% one nesting level per step: variable binds, then a pattern bind
+    %% carrying a guard; each step's tails follow its own ok clause
+    Scan =
+        thrift_generator_codec_ast:ok_steps(
+            [
+                {
+                    thrift_generator_codec_ast:call_local(dec_k, [thrift_generator_codec_ast:v("Bin")]),
+                    ["K", "Rest"],
+                    [
+                        thrift_generator_codec_ast:error_clause(),
+                        thrift_generator_codec_ast:other_clause("OtherK")
+                    ]
+                },
+                {
+                    thrift_generator_codec_ast:call_local(json_scan_number, [thrift_generator_codec_ast:v("Rest")]),
+                    {
+                        [
+                            {pat, thrift_generator_codec_ast:tuple_pat([thrift_generator_codec_ast:at(int), Size])},
+                            "Tail"
+                        ],
+                        [{op, erl_anno:new(0), '>=', Size, thrift_generator_codec_ast:i(0)}]
+                    },
+                    [thrift_generator_codec_ast:other_clause("OtherScan")]
+                }
+            ],
+            Inner
+        ),
+    ?assertEqual(
+        "f(Bin) ->\n"
+        "    case dec_k(Bin) of\n"
+        "        {ok, K, Rest} ->\n"
+        "            case json_scan_number(Rest) of\n"
+        "                {ok, {int, Size}, Tail} when Size >= 0 ->\n"
+        "                    {ok, Size};\n"
+        "                OtherScan ->\n"
+        "                    OtherScan\n"
+        "            end;\n"
+        "        {error, _} = Err ->\n"
+        "            Err;\n"
+        "        OtherK ->\n"
+        "            OtherK\n"
+        "    end.\n",
+        render_form(
+            {function, erl_anno:new(0), f, 1, [
+                thrift_generator_codec_ast:clause([thrift_generator_codec_ast:v("Bin")], none, [Scan])
+            ]}
         )
     ),
     ok.
