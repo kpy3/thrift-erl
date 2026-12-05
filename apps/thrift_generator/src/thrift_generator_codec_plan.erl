@@ -26,7 +26,7 @@ one inline-enum registry, one container inventory and one codec-name
 table instead of recomputing them per protocol. Declared structs
 always precede the synthetic RPC structs; JSON derives its container
 inventory from the shared wire types with its unsupported-map cutoff
-instead of using the shared `containers' field.
+instead of using the shared `containers` field.
 """.
 
 -export([
@@ -87,7 +87,7 @@ The nested-struct codec call of one protocol. A same-module reference
 becomes a direct call to the local specialized codec (its name comes
 from the plan's codec table); a cross-module reference calls the target
 types module directly with its own namespace prefix. JSON decode
-selects the `_body' companion — the envelope's `]`-fold belongs to the
+selects the `_body` companion — the envelope's `]`-fold belongs to the
 top level only. A case body, not a guard: rebuilding the current
 module's atom from the binary key is not guard-legal.
 """.

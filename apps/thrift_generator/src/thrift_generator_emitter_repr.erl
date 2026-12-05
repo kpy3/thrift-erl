@@ -19,22 +19,22 @@ Emission of the direct representation converters a record-mode types
 module carries: `repr_to_wire_<struct>/1` and `repr_from_wire_<struct>/2`
 with literal field atoms and binary names, registered in `repr_index/1`.
 
-`thrift_runtime_record' probes the index once per struct and caches the
+`thrift_runtime_record` probes the index once per struct and caches the
 function pair in persistent_term, the same dispatch contract the codec
 indexes use. The emitted converters must match the descriptor engine of
-`thrift_runtime_record' exactly: tuple inputs skip `undefined` fields, map
+`thrift_runtime_record` exactly: tuple inputs skip `undefined` fields, map
 inputs accept the binary field name first and the field atom second and
 keep present `undefined` values, `record` targets carry every declared
 field (missing as `undefined`), `map`/`struct` targets carry the present
 fields only, and a native target mints the record with every declared
 field in declaration order. Nested values convert through the public
-`thrift_runtime_record' entry points, so a nested value in the native
+`thrift_runtime_record` entry points, so a nested value in the native
 representation or from a hand-written module still lands on its own
 correct path.
 
 Only record-mode structs get converters: sum unions, map-mode and
-native-mode structs stay on the descriptor engine (`repr_index' answers
-`error' for them), as do hand-written modules without the index.
+native-mode structs stay on the descriptor engine (`repr_index` answers
+`error` for them), as do hand-written modules without the index.
 """.
 
 -export([source_forms/2]).

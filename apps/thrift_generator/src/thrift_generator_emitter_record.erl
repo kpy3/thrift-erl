@@ -17,7 +17,7 @@
 -moduledoc """
 The typed record declaration of a struct definition.
 
-`record_form/3` builds the `-record' attribute a record-mode struct
+`record_form/3` builds the `-record` attribute a record-mode struct
 carries in both the types module (local type references) and its hrl
 (remote references under `qualify`); `const_literal/1` renders a
 resolved constant value as syntax, shared with the constant macros and
