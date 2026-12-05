@@ -323,7 +323,7 @@ section_label(#tg_typedef{name = Name}) ->
 
 -spec erlang_type(resolved_thrift_type(), #ectx{}) -> thrift_generator_codec_ast:ast().
 erlang_type({base, B, _}, _) ->
-    thrift_generator_emitter_syntax:base_erlang_type(B);
+    thrift_generator_codec_ast:base_erlang_type(B);
 erlang_type({list, T, _}, Ctx) ->
     list_type(T, Ctx);
 erlang_type({set, T, Ann}, Ctx) ->
@@ -384,9 +384,9 @@ local_ref_type(Local, Ctx) ->
     Module = maps:get(Ctx#ectx.current, Ctx#ectx.modules),
     case def_alias(Module, Local) of
         {ok, Alias} ->
-            thrift_generator_emitter_syntax:user_type(Alias);
+            thrift_generator_codec_ast:user_type(Alias);
         error ->
-            thrift_generator_emitter_syntax:raw_type(term)
+            thrift_generator_codec_ast:raw_type(term)
     end.
 
 -spec qualified_ref_type(module_key(), binary(), #ectx{}) -> thrift_generator_codec_ast:ast().
@@ -394,11 +394,11 @@ qualified_ref_type(ModKey, Local, Ctx) ->
     Module = maps:get(ModKey, Ctx#ectx.modules, undefined),
     case def_alias(Module, Local) of
         {ok, Alias} ->
-            thrift_generator_emitter_syntax:remote_type(
+            thrift_generator_codec_ast:remote_type(
                 thrift_generator_names:types_module_atom(ModKey), Alias
             );
         error ->
-            thrift_generator_emitter_syntax:raw_type(term)
+            thrift_generator_codec_ast:raw_type(term)
     end.
 
 -spec def_alias(#tg_module{} | undefined, binary()) -> {ok, atom()} | error.

@@ -245,8 +245,8 @@ expand_structs([Name | Rest], ByName, Seen) ->
 -spec callback_form(#tg_function{}, #ectx{}) -> items().
 callback_form(F, Ctx) ->
     ParamTypes = [thrift_generator_ir:erlang_type(Field#tg_field.type, Ctx) || Field <- F#tg_function.params],
-    RetType = thrift_generator_emitter_syntax:remote_type(thrift_runtime_service, handler_result),
-    FunType = thrift_generator_emitter_syntax:fun_type(ParamTypes, RetType),
+    RetType = thrift_generator_codec_ast:remote_type(thrift_runtime_service, handler_result),
+    FunType = thrift_generator_codec_ast:fun_type(ParamTypes, RetType),
     thrift_generator_emitter_syntax:doc_form(F#tg_function.doc, callback_doc(F)) ++
         callback_attribute(F#tg_function.name, length(ParamTypes), FunType).
 
@@ -320,13 +320,19 @@ server_forms(Svc, Mod, TypesMod, ServerMod) ->
     %% the single-service key.
     BridgeUpdate =
         thrift_generator_codec_ast:map_update(thrift_generator_codec_ast:v("Opts"), [
-            thrift_generator_emitter_syntax:map_field(record_api, thrift_generator_emitter_syntax:abstract(true)),
-            thrift_generator_emitter_syntax:map_field(types, thrift_generator_emitter_syntax:abstract(TypesMod))
+            thrift_generator_codec_ast:map_field_assoc(
+                thrift_generator_codec_ast:at(record_api), thrift_generator_codec_ast:literal(true)
+            ),
+            thrift_generator_codec_ast:map_field_assoc(
+                thrift_generator_codec_ast:at(types), thrift_generator_codec_ast:literal(TypesMod)
+            )
         ]),
     %% The plain atom, not ?MODULE: nothing expands macros in a form.
     ServiceUpdate =
         thrift_generator_codec_ast:map_update(thrift_generator_codec_ast:v("Injected"), [
-            thrift_generator_emitter_syntax:map_field(service, thrift_generator_emitter_syntax:abstract(ServerMod))
+            thrift_generator_codec_ast:map_field_assoc(
+                thrift_generator_codec_ast:at(service), thrift_generator_codec_ast:literal(ServerMod)
+            )
         ]),
     ModeCase =
         thrift_generator_codec_ast:'case'(
@@ -351,7 +357,7 @@ server_forms(Svc, Mod, TypesMod, ServerMod) ->
         thrift_generator_emitter_syntax:fn_form(service_info, [
             thrift_generator_codec_ast:clause([], none, [
                 thrift_generator_codec_ast:remote(maps, get, [
-                    thrift_generator_emitter_syntax:abstract(Svc#tg_service.name),
+                    thrift_generator_codec_ast:literal(Svc#tg_service.name),
                     thrift_generator_codec_ast:remote(TypesMod, service_info, [])
                 ])
             ])
@@ -438,10 +444,10 @@ client_fn(F, Ctx) ->
     %% client a foreign descriptor.
     WireArgs =
         thrift_generator_codec_ast:remote(thrift_runtime_rpc, args_to_wire, [
-            thrift_generator_emitter_syntax:abstract(thrift_generator_ir:params_desc(F, Ctx)),
+            thrift_generator_codec_ast:literal(thrift_generator_ir:params_desc(F, Ctx)),
             thrift_generator_codec_ast:list_lit(param_vars(NParams))
         ]),
-    WireName = thrift_generator_emitter_syntax:abstract(F#tg_function.name),
+    WireName = thrift_generator_codec_ast:literal(F#tg_function.name),
     LongBody =
         case F#tg_function.oneway of
             true ->
@@ -449,8 +455,8 @@ client_fn(F, Ctx) ->
             false ->
                 [
                     thrift_generator_codec_ast:remote(thrift_runtime_rpc, call_result_from_wire, [
-                        thrift_generator_emitter_syntax:abstract(thrift_generator_ir:reply_desc(F, Ctx)),
-                        thrift_generator_emitter_syntax:abstract(thrift_generator_ir:exceptions_desc(F, Ctx)),
+                        thrift_generator_codec_ast:literal(thrift_generator_ir:reply_desc(F, Ctx)),
+                        thrift_generator_codec_ast:literal(thrift_generator_ir:exceptions_desc(F, Ctx)),
                         client_bridge_call(call, WireName, WireArgs)
                     ])
                 ]
@@ -526,9 +532,9 @@ param_vars(N) ->
 -spec spec_form(#tg_function{}, arity(), ast()) -> [item()].
 spec_form(F, Arity, RetType) ->
     ArgTypes =
-        [thrift_generator_emitter_syntax:raw_type(pid)] ++
-            lists:duplicate(Arity - 1, thrift_generator_emitter_syntax:raw_type(term)),
-    FunType = thrift_generator_emitter_syntax:fun_type(ArgTypes, RetType),
+        [thrift_generator_codec_ast:raw_type(pid)] ++
+            lists:duplicate(Arity - 1, thrift_generator_codec_ast:raw_type(term)),
+    FunType = thrift_generator_codec_ast:fun_type(ArgTypes, RetType),
     [
         {attribute, ?ANNO, spec,
             {{thrift_generator_emitter_syntax:function_atom(F#tg_function.name), Arity}, [FunType]}}
@@ -536,7 +542,7 @@ spec_form(F, Arity, RetType) ->
 
 -spec call_ret() -> ast().
 call_ret() ->
-    thrift_generator_emitter_syntax:remote_type(thrift_runtime_client, call_result).
+    thrift_generator_codec_ast:remote_type(thrift_runtime_client, call_result).
 
 %% `ok | {error, term()}` for oneway, `thrift_runtime_client:call_result()`
 %% for regular calls.
@@ -545,10 +551,10 @@ call_ret() ->
 oneway_ret(F) ->
     case F#tg_function.oneway of
         true ->
-            thrift_generator_emitter_syntax:ok_error_type(
+            thrift_generator_codec_ast:ok_error_type(
                 ?ANNO,
-                thrift_generator_emitter_syntax:term_type(),
-                thrift_generator_emitter_syntax:error_term_type(?ANNO)
+                thrift_generator_codec_ast:term_type(),
+                thrift_generator_codec_ast:error_term_type(?ANNO)
             );
         false ->
             call_ret()
@@ -584,7 +590,9 @@ start_link_form(ServerMod) ->
 client_start_form(ServerMod, RuntimeFun, Doc) ->
     MapUpdate =
         thrift_generator_codec_ast:map_update(thrift_generator_codec_ast:v("Opts"), [
-            thrift_generator_emitter_syntax:map_field(service, thrift_generator_emitter_syntax:abstract(ServerMod))
+            thrift_generator_codec_ast:map_field_assoc(
+                thrift_generator_codec_ast:at(service), thrift_generator_codec_ast:literal(ServerMod)
+            )
         ]),
     thrift_generator_emitter_syntax:doc_form(undefined, Doc) ++
         thrift_generator_emitter_syntax:fn_form(RuntimeFun, [

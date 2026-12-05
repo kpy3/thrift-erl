@@ -67,7 +67,7 @@ field_type_node(F, Ctx) ->
         required ->
             Type;
         _ ->
-            thrift_generator_emitter_syntax:undefined_union(Type)
+            thrift_generator_codec_ast:undefined_union(Type)
     end.
 
 %% A set field's default literal is wire-shaped (a list); under a
@@ -93,7 +93,7 @@ set_default_expr(_Type, Default) ->
 
 -spec const_literal(const_value()) -> erl_parse:abstract_expr().
 const_literal({ref, Name}) ->
-    thrift_generator_emitter_syntax:abstract(binary_to_atom(Name, utf8));
+    thrift_generator_codec_ast:literal(binary_to_atom(Name, utf8));
 const_literal({list, Values}) ->
     thrift_generator_codec_ast:list_lit([const_literal(V) || V <- Values]);
 const_literal({map, KVs}) ->
@@ -102,4 +102,4 @@ const_literal({map, KVs}) ->
      || {K, V} <- KVs
     ]);
 const_literal(Value) ->
-    thrift_generator_emitter_syntax:abstract(Value).
+    thrift_generator_codec_ast:literal(Value).

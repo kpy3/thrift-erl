@@ -146,7 +146,7 @@ index_forms(Structs) ->
     [
         {attribute, ?ANNO, spec,
             {{repr_index, 1}, [
-                thrift_generator_emitter_syntax:fun_type(
+                thrift_generator_codec_ast:fun_type(
                     [{type, ?ANNO, binary, [{integer, ?ANNO, 0}, {integer, ?ANNO, 8}]}],
                     {type, ?ANNO, union, [
                         {type, ?ANNO, tuple, [

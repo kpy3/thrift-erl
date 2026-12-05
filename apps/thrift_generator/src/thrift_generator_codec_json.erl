@@ -78,7 +78,6 @@ Forms are raw `erl_parse` trees like everywhere else in the generator;
     ok3_bind_clause/3,
     mismatch_tail/1,
     mismatch_fn_tail/0,
-    more_tail/0,
     other_tail/0,
     other_clause/1,
     'case'/2,
@@ -105,14 +104,13 @@ Forms are raw `erl_parse` trees like everywhere else in the generator;
     full_mask/1,
     missing_names/2,
     integer_guard/2,
-    t_atom/1,
-    t_atom_lit/1,
+    raw_type/1,
     t_map_exact/0,
     t_map_loose/0,
     t_ok/1,
     t_error/0,
     t_union/1,
-    t_fun/2,
+    fun_type/2,
     spec_form/3
 ]).
 
@@ -287,7 +285,7 @@ encode_forms(S, Encode, FieldTypes, Plan, Enums) ->
         end,
     thrift_generator_emitter_syntax:doc_false_form() ++
         [
-            spec_form(Encode, 1, [t_fun([t_map_exact()], t_union([t_ok(t_atom(iodata)), t_error()]))]),
+            spec_form(Encode, 1, [fun_type([t_map_exact()], t_union([t_ok(raw_type(iodata)), t_error()]))]),
             {function, ?ANNO, Encode, 1, [encode_entry_clause(CheckBody), encode_error_clause()]}
         ] ++
         %% An empty union's check never hands off to the chain — emitting
@@ -535,11 +533,11 @@ decode_forms(S, Decode, FieldTypes, Plan, Enums) ->
     thrift_generator_emitter_syntax:doc_false_form() ++
         [
             spec_form(Decode, 1, [
-                t_fun(
-                    [t_atom(binary)],
+                fun_type(
+                    [raw_type(binary)],
                     t_union([
-                        t_ok(tuple_t_type([t_map_loose(), t_atom(binary)])),
-                        t_atom_lit(more),
+                        t_ok(tuple_t_type([t_map_loose(), raw_type(binary)])),
+                        at(more),
                         t_error()
                     ])
                 )

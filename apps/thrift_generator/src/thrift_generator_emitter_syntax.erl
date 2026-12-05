@@ -18,27 +18,23 @@
 
 -moduledoc """
 The source vocabulary the emitters share: module headers, attributes,
-comments, function forms, `-doc` attributes, literal terms and the
-rendering of a module's items to source text.
+comments, function forms, `-doc` attributes and the rendering of a
+module's items to source text.
 
 Everything here is a raw `erl_parse` abstract form built directly, or a
 `{text, _}` source fragment for what has no form at all (comments and
 preprocessor directives). `format/1` is the single renderer: forms go
-through `erl_pp`, text fragments pass through unchanged. The
-expression-level constructors live in `thrift_generator_codec_ast`.
+through `erl_pp`, text fragments pass through unchanged. The node
+constructors the forms are built from — expressions, patterns, type
+nodes, literal terms — live in `thrift_generator_codec_ast`.
 """.
 
 -export([
-    abstract/1,
-    application/2,
-    application/3,
     attribute/2,
-    base_erlang_type/1,
     banner_comment/1,
     code_forms/1,
     doc_false_form/0,
     doc_form/2,
-    error_term_type/1,
     export_form/1,
     export_type_form/1,
     exports_forms/1,
@@ -47,20 +43,11 @@ expression-level constructors live in `thrift_generator_codec_ast`.
     fn_form/2,
     format/1,
     function_atom/1,
-    fun_type/2,
     header/2,
-    map_field/2,
     moduledoc_form/1,
     nowarn_missing_spec_form/0,
     nowarn_unused_record_form/0,
-    ok_error_type/3,
-    raw_type/1,
-    remote_type/2,
-    section_form/1,
-    term_type/0,
-    undefined_union/1,
-    user_type/1,
-    wildcard/0
+    section_form/1
 ]).
 
 -export_type([ast/0, item/0, items/0]).
@@ -90,132 +77,14 @@ expression-level constructors live in `thrift_generator_codec_ast`.
 -type items() :: [item() | items()].
 
 %%--------------------------------------------------------------------
-%% Type nodes
+%% Module items
 %%--------------------------------------------------------------------
 
--spec term_type() -> ast().
-term_type() ->
-    {type, ?ANNO, term, []}.
-
-%% Shared spec vocabulary: `Ok | ErrorArm`, the `{error, term()}` arm,
-%% and the record type of a generated record tag.
-
--spec ok_error_type(erl_anno:anno(), ast(), ast()) -> ast().
-ok_error_type(Anno, OkInner, ErrorArm) ->
-    {type, Anno, union, [
-        {type, Anno, tuple, [{atom, Anno, ok}, OkInner]},
-        ErrorArm
-    ]}.
-
--spec error_term_type(erl_anno:anno()) -> ast().
-error_term_type(Anno) ->
-    {type, Anno, tuple, [{atom, Anno, error}, {type, Anno, term, []}]}.
-
-%% A named type alias reference (`demo_value()'): sum unions surface in
-%% generated types as aliases, and specs reference them by name.
-
--spec user_type(atom()) -> ast().
-user_type(Name) ->
-    {user_type, ?ANNO, Name, []}.
-
-%% `Type | undefined' — the runtime value of every non-required field
-%% may be absent from the wire.
-
--spec undefined_union(ast()) -> ast().
-undefined_union(Type) ->
-    Anno = ?ANNO,
-    {type, Anno, union, [Type, {atom, Anno, undefined}]}.
-
--spec base_erlang_type(atom()) -> ast().
-base_erlang_type(bool) ->
-    raw_type(boolean);
-base_erlang_type(B) when B =:= i8; B =:= i16; B =:= i32; B =:= i64 ->
-    raw_type(integer);
-base_erlang_type(double) ->
-    raw_type(float);
-base_erlang_type(S) when S =:= string; S =:= binary; S =:= uuid ->
-    raw_type(binary).
-
--spec raw_type(atom()) -> ast().
-raw_type(map) ->
-    {type, ?ANNO, map, any};
-raw_type(Name) ->
-    {type, ?ANNO, Name, []}.
-
--spec remote_type(module(), atom()) -> ast().
-remote_type(Module, Name) ->
-    Anno = ?ANNO,
-    {remote_type, Anno, [{atom, Anno, Module}, {atom, Anno, Name}, []]}.
-
--spec fun_type([ast()], ast()) -> ast().
-fun_type(ParamTypes, RetType) ->
-    Anno = ?ANNO,
-    {type, Anno, 'fun', [{type, Anno, product, ParamTypes}, RetType]}.
-
-%%--------------------------------------------------------------------
-%% Expressions
-%%--------------------------------------------------------------------
+%% The name of a generated function as the atom a form refers to it by.
 
 -spec function_atom(binary()) -> atom().
 function_atom(Name) ->
     binary_to_atom(Name, utf8).
-
-%% The catch-all pattern: the variable `_`, not the atom `'_'` (which
-%% only matches itself).
-
--spec wildcard() -> ast().
-wildcard() ->
-    thrift_generator_codec_ast:v("_").
-
--spec map_field(atom(), ast()) -> ast().
-map_field(Key, Value) ->
-    thrift_generator_codec_ast:map_field_assoc(thrift_generator_codec_ast:at(Key), Value).
-
--spec application(module(), atom(), [ast()]) -> ast().
-application(Module, Name, Args) ->
-    thrift_generator_codec_ast:remote(Module, Name, Args).
-
--spec application(atom(), [ast()]) -> ast().
-application(Name, Args) ->
-    thrift_generator_codec_ast:call_local(Name, Args).
-
-%% Binaries holding printable text print as `<<"text">>' at any depth —
-%% byte-list form would swamp the generated descriptors, and the stock
-%% `abstract/1' renders nested binaries as byte lists.
-
--spec abstract(term()) -> ast().
-abstract(Term) when is_binary(Term) ->
-    case printable(Term) of
-        true ->
-            {bin, ?ANNO, [
-                {bin_element, ?ANNO, {string, ?ANNO, unicode:characters_to_list(Term, utf8)}, default, default}
-            ]};
-        false ->
-            erl_parse:abstract(Term)
-    end;
-abstract(Term) when is_tuple(Term) ->
-    thrift_generator_codec_ast:tuple_t([abstract(Element) || Element <- tuple_to_list(Term)]);
-abstract(Term) when is_list(Term) ->
-    thrift_generator_codec_ast:list_lit([abstract(Element) || Element <- Term]);
-abstract(Term) when is_map(Term) ->
-    {map, ?ANNO, [thrift_generator_codec_ast:map_field_assoc(abstract(Key), abstract(Value)) || Key := Value <- Term]};
-abstract(Term) ->
-    erl_parse:abstract(Term).
-
-%% Printable per the unicode range: UTF-8 text (Cyrillic doc strings,
-%% string constants) prints as `<<"текст">>', raw byte strings fall back
-%% to the byte-list form.
-
--spec printable(binary()) -> boolean().
-printable(Bin) ->
-    case unicode:characters_to_list(Bin, utf8) of
-        Chars when is_list(Chars) -> io_lib:printable_unicode_list(Chars);
-        _ -> false
-    end.
-
-%%--------------------------------------------------------------------
-%% Module items
-%%--------------------------------------------------------------------
 
 %% The module header: the autogenerated banner (the generator
 %% application's version) plus the -module attribute. A plain

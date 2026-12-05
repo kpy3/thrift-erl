@@ -55,11 +55,10 @@ runtime are their only callers.
     tuple_t_type/1,
     clause/3,
     name_lit/1,
-    t_atom/1,
-    t_atom_lit/1,
+    raw_type/1,
     t_ok/1,
     t_union/1,
-    t_fun/2,
+    fun_type/2,
     spec_form/3,
     atom_concat/2
 ]).
@@ -304,26 +303,26 @@ index_unknown_name(_) -> "_".
 -spec codec_index_spec(wire | compact | json, atom()) -> tuple().
 codec_index_spec(json, Index) ->
     spec_form(Index, 1, [
-        t_fun(
-            [t_atom(binary)],
+        fun_type(
+            [raw_type(binary)],
             t_union([
                 t_ok(
                     tuple_t_type([
-                        t_fun([t_atom(term)], t_atom(term)),
-                        t_fun([t_atom(term)], t_atom(term))
+                        fun_type([raw_type(term)], raw_type(term)),
+                        fun_type([raw_type(term)], raw_type(term))
                     ])
                 ),
-                t_atom_lit(error)
+                at(error)
             ])
         )
     ]);
 codec_index_spec(_, Index) ->
     spec_form(Index, 1, [
-        t_fun(
-            [t_atom(binary)],
+        fun_type(
+            [raw_type(binary)],
             t_union([
-                t_ok(tuple_t_type([t_atom('fun'), t_atom('fun')])),
-                t_atom_lit(error)
+                t_ok(tuple_t_type([raw_type('fun'), raw_type('fun')])),
+                at(error)
             ])
         )
     ]).
