@@ -18,7 +18,7 @@
 The raw `erl_parse` vocabulary every emitter builds its forms with:
 variables, literals, calls, clauses, case and match expressions, maps,
 binary segments, list comprehensions, type nodes, plus the shared
-clause shapes of the wire-codec loops.
+clause shapes and step chains of the wire-codec loops.
 
 The forms go to `thrift_generator_emitter_syntax:format/1`, the single
 renderer. Everything here is protocol-agnostic — the binary- and
@@ -47,6 +47,7 @@ their emitters.
     more_tail/0,
     other_tail/0,
     other_clause/1,
+    ok_steps/2,
     'case'/2,
     lc/2,
     match/2,
@@ -115,7 +116,22 @@ their emitters.
     | erl_parse:abstract_clause()
     | erl_parse:abstract_form().
 
--export_type([ast/0]).
+%% What one step of an `ok_steps/2' chain binds out of its `{ok, _}'
+%% answer: a variable by name, or — as `{pat, Pattern}' — a pattern the
+%% answer carries (a nested tuple).
+
+-type ok_bind() :: string() | {pat, ast()}.
+
+%% The ok clause of one step: what it binds, or the same with the guard
+%% it carries.
+
+-type ok_head() :: [ok_bind()] | {[ok_bind()], none | [ast()]}.
+
+%% One step: the call it runs, its ok clause and the clauses after it.
+
+-type ok_step() :: {ast(), ok_head(), [ast()]}.
+
+-export_type([ast/0, ok_step/0]).
 
 %%--------------------------------------------------------------------
 %% AST helpers (raw erl_parse trees)
@@ -224,6 +240,32 @@ other_tail() ->
 -spec other_clause(string()) -> ast().
 other_clause(Name) ->
     clause([v(Name)], none, [v(Name)]).
+
+%% A chain of fallible steps: `case Call of {ok, Binds...} -> Next;
+%% Tails end' nested one level per step, so a failed step hands its
+%% answer straight up. Each step is the call it runs, what its `{ok, _}'
+%% clause binds and the clauses after it (the `{error, _} = Err -> Err'
+%% passthrough, an `Other -> Other' tail, the `more -> more' passthrough
+%% — in the order a hand-written case lists them). `Inner' is the body
+%% of the innermost ok clause.
+
+-spec ok_steps([ok_step()], ast()) -> ast().
+ok_steps([], Inner) ->
+    Inner;
+ok_steps([{Call, Head, Tails} | Rest], Inner) ->
+    'case'(Call, [ok_clause(Head, ok_steps(Rest, Inner)) | Tails]).
+
+-spec ok_clause(ok_head(), ast()) -> erl_parse:abstract_clause().
+ok_clause(Binds, Body) when is_list(Binds) ->
+    ok_clause({Binds, none}, Body);
+ok_clause({Binds, Guard}, Body) ->
+    clause([tuple_t([at(ok) | [bind(Bind) || Bind <- Binds]])], Guard, [Body]).
+
+-spec bind(ok_bind()) -> ast().
+bind(Name) when is_list(Name) ->
+    v(Name);
+bind({pat, Pattern}) ->
+    Pattern.
 
 -spec 'case'(ast(), [ast()]) -> ast().
 'case'(Expr, Clauses) ->
@@ -523,16 +565,13 @@ sequence_encode_elements_form(EncElems, EncodeElem) ->
     [
         clause([nil()], none, [ok_t(nil())]),
         clause([cons(v("V"), v("Rest"))], none, [
-            'case'(EncodeElem, [
-                ok_bind_clause(
-                    v("E"),
-                    'case'(call_local(EncElems, [v("Rest")]), [
-                        ok_bind_clause(v("RestIo"), ok_t(cons(v("E"), v("RestIo")))),
-                        error_clause()
-                    ])
-                ),
-                error_clause()
-            ])
+            ok_steps(
+                [
+                    {EncodeElem, ["E"], [error_clause()]},
+                    {call_local(EncElems, [v("Rest")]), ["RestIo"], [error_clause()]}
+                ],
+                ok_t(cons(v("E"), v("RestIo")))
+            )
         ])
     ].
 
@@ -571,23 +610,15 @@ sequence_decode_elements_form(DecElems, DecodeElem, CatchAll) ->
 map_decode_pairs_form(DecPairs, DecodeKey, DecodeVal, KeyCatchAll, ValueCatchAll) ->
     decode_loop_clauses(
         ok3(v("Acc"), v("Rest")),
-        'case'(DecodeKey, [
-            ok3_bind_clause(
-                v("K"),
-                v("Rest"),
-                'case'(DecodeVal, [
-                    ok3_bind_clause(
-                        v("V"),
-                        v("Rest1"),
-                        call_local(DecPairs, [
-                            {op, ?ANNO, '-', v("N"), i(1)}, v("Rest1"), map_put(v("Acc"), v("K"), v("V"))
-                        ])
-                    ),
-                    ValueCatchAll
-                ])
-            ),
-            KeyCatchAll
-        ])
+        ok_steps(
+            [
+                {DecodeKey, ["K", "Rest"], [KeyCatchAll]},
+                {DecodeVal, ["V", "Rest1"], [ValueCatchAll]}
+            ],
+            call_local(DecPairs, [
+                {op, ?ANNO, '-', v("N"), i(1)}, v("Rest1"), map_put(v("Acc"), v("K"), v("V"))
+            ])
+        )
     ).
 
 %% The two clauses every count-down decode loop pays: the zero clause
@@ -705,8 +736,8 @@ undefined_union(Type) ->
     Anno = ?ANNO,
     {type, Anno, union, [Type, {atom, Anno, undefined}]}.
 
-%% Shared spec vocabulary: `Ok | ErrorArm', the `{error, term()}` arm,
-%% and the record type of a generated record tag.
+%% Shared spec vocabulary: `Ok | ErrorArm', the `{ok, _}' arm built
+%% around `OkInner', and the `{error, term()}' arm.
 
 -spec ok_error_type(erl_anno:anno(), ast(), ast()) -> ast().
 ok_error_type(Anno, OkInner, ErrorArm) ->

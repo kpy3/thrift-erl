@@ -75,11 +75,11 @@ Forms are raw `erl_parse` trees like everywhere else in the generator;
     clause/3,
     error_clause/0,
     ok_bind_clause/2,
-    ok3_bind_clause/3,
     mismatch_tail/1,
     mismatch_fn_tail/0,
     other_tail/0,
     other_clause/1,
+    ok_steps/2,
     'case'/2,
     map_exact/2,
     map_empty/0,
@@ -671,32 +671,19 @@ field_clauses(Decode) ->
         ]),
     [
         clause([v("Bin"), v("Req"), v("Acc")], none, [
-            scan_steps(
+            ok_steps(
                 [
-                    {json_scan_string, [v("Bin")], ["IdText", "Rest0"], "OtherScan"},
-                    {json_field_id, [v("IdText")], ["Id"], "OtherId"},
-                    {json_expect, [v("Rest0"), i(58)], ["Rest1"], "OtherColon1"},
-                    {json_expect, [v("Rest1"), i(123)], ["Rest2"], "OtherOpen"},
-                    {json_scan_string, [v("Rest2")], ["Tag", "Rest3"], "OtherTag"},
-                    {json_expect, [v("Rest3"), i(58)], ["Rest4"], "OtherColon2"}
+                    {call_local(json_scan_string, [v("Bin")]), ["IdText", "Rest0"], [other_clause("OtherScan")]},
+                    {call_local(json_field_id, [v("IdText")]), ["Id"], [other_clause("OtherId")]},
+                    {call_local(json_expect, [v("Rest0"), i(58)]), ["Rest1"], [other_clause("OtherColon1")]},
+                    {call_local(json_expect, [v("Rest1"), i(123)]), ["Rest2"], [other_clause("OtherOpen")]},
+                    {call_local(json_scan_string, [v("Rest2")]), ["Tag", "Rest3"], [other_clause("OtherTag")]},
+                    {call_local(json_expect, [v("Rest3"), i(58)]), ["Rest4"], [other_clause("OtherColon2")]}
                 ],
                 Field
             )
         ])
     ].
-
-%% `case Fun(Args) of {ok, Binds...} -> Next; Other -> Other end', nested
-%% one level per scan step of one `"id":{"tag":value}` entry: a failed
-%% scan hands its answer straight up.
-
--spec scan_steps([{atom(), [ast()], [string()], string()}], ast()) -> ast().
-scan_steps([], Inner) ->
-    Inner;
-scan_steps([{Fun, Args, Binds, Other} | Rest], Inner) ->
-    'case'(call_local(Fun, Args), [
-        clause([tuple_t([at(ok) | [v(Bind) || Bind <- Binds]])], none, [scan_steps(Rest, Inner)]),
-        clause([v(Other)], none, [v(Other)])
-    ]).
 
 %% The accumulator update: unknown ids leave the map untouched.
 
@@ -754,31 +741,23 @@ field_value_clause(F, T, Bits, Plan, Enums) ->
         [
             'case'(v("Tag"), [
                 clause([bin_lit(json_tag(T))], none, [
-                    %% The value decode case is the SUBJECT of the outer
-                    %% case: names its branches bind (V, Rest, the
-                    %% catch-all) stay in scope after it, so the outer
-                    %% destructure and catch-all carry distinct names.
-                    'case'(decode_json_expr(T, v("Bin"), Plan, Enums), [
-                        clause([tuple_t([at(ok), v("Val"), v("RestOut")])], none, [
-                            'case'(call_local(json_expect, [v("RestOut"), i(125)]), [
-                                ok_bind_clause(
-                                    v("RestBrace"),
-                                    tuple_t([
-                                        at(ok),
-                                        v("Val"),
-                                        v("RestBrace"),
-                                        mark_present(F, Bits, v("Req")),
-                                        name_lit(F#tg_field.name)
-                                    ])
-                                ),
-                                %% The subject case exports `Other' (its
-                                %% catch-all branch binds it) — a different
-                                %% name here keeps this handler a fresh bind.
+                    ok_steps(
+                        [
+                            {decode_json_expr(T, v("Bin"), Plan, Enums), ["Val", "RestOut"], [
+                                other_clause("OtherDispatch")
+                            ]},
+                            {call_local(json_expect, [v("RestOut"), i(125)]), ["RestBrace"], [
                                 other_clause("OtherExpect")
-                            ])
-                        ]),
-                        other_clause("OtherDispatch")
-                    ])
+                            ]}
+                        ],
+                        tuple_t([
+                            at(ok),
+                            v("Val"),
+                            v("RestBrace"),
+                            mark_present(F, Bits, v("Req")),
+                            name_lit(F#tg_field.name)
+                        ])
+                    )
                 ]),
                 mismatch_body(Id)
             ])
@@ -800,21 +779,13 @@ skip_clause() ->
     %% Like every dispatch clause, the skip consumes the field entry's
     %% closing brace before answering the 5-tuple.
     clause([v("_Id"), v("Tag"), v("Bin"), v("Req")], none, [
-        'case'(remote(thrift_runtime_json, skip_by_tag, [v("Tag"), v("Bin")]), [
-            ok_bind_clause(
-                v("Rest"),
-                'case'(call_local(json_expect, [v("Rest"), i(125)]), [
-                    ok_bind_clause(
-                        v("Rest1"),
-                        tuple_t([
-                            at(ok), at(undefined), v("Rest1"), v("Req"), at(undefined)
-                        ])
-                    ),
-                    other_clause("OtherSkipExpect")
-                ])
-            ),
-            other_tail()
-        ])
+        ok_steps(
+            [
+                {remote(thrift_runtime_json, skip_by_tag, [v("Tag"), v("Bin")]), ["Rest"], [other_tail()]},
+                {call_local(json_expect, [v("Rest"), i(125)]), ["Rest1"], [other_clause("OtherSkipExpect")]}
+            ],
+            tuple_t([at(ok), at(undefined), v("Rest1"), v("Req"), at(undefined)])
+        )
     ]).
 
 -spec decode_json_expr(wire_type(), ast(), #tg_codec_plan{} | undefined, thrift_generator_codec_common:registry()) ->
@@ -903,16 +874,13 @@ container_forms({Kind, _} = T, Plan, Enums) when Kind =:= list; Kind =:= set ->
                     {function, ?ANNO, EncElems, 1, [
                         clause([nil()], none, [ok_t(nil())]),
                         clause([cons(v("V"), v("Rest"))], none, [
-                            'case'(encode_json_expr(Elem, v("V"), Plan, Enums), [
-                                ok_bind_clause(
-                                    v("E"),
-                                    'case'(call_local(EncElems, [v("Rest")]), [
-                                        ok_bind_clause(v("RestIo"), ok_t(cons(v("E"), v("RestIo")))),
-                                        error_clause()
-                                    ])
-                                ),
-                                error_clause()
-                            ])
+                            ok_steps(
+                                [
+                                    {encode_json_expr(Elem, v("V"), Plan, Enums), ["E"], [error_clause()]},
+                                    {call_local(EncElems, [v("Rest")]), ["RestIo"], [error_clause()]}
+                                ],
+                                ok_t(cons(v("E"), v("RestIo")))
+                            )
                         ])
                     ]}
                 ]
@@ -1045,39 +1013,28 @@ container_map_forms(T, K, V, Plan, Enums) ->
         {function, ?ANNO, EncPairs, 1, [
             clause([nil()], none, [ok_t(nil())]),
             clause([cons(tuple_pat([v("K"), v("V")]), v("Rest"))], none, [
-                'case'(call_local(KeyText, [v("K")]), [
-                    ok_bind_clause(
-                        v("KeyText"),
-                        'case'(encode_json_expr(V, v("V"), Plan, Enums), [
-                            ok_bind_clause(
-                                v("ValIo"),
-                                'case'(call_local(EncPairs, [v("Rest")]), [
-                                    ok_bind_clause(
-                                        v("RestPairs"),
-                                        ok_t(
-                                            cons(
-                                                tuple_t([
-                                                    v("KeyText"),
-                                                    list_lit([
-                                                        i(34),
-                                                        call_local(json_escape, [v("KeyText"), v("KeyText")]),
-                                                        i(34),
-                                                        i(58),
-                                                        v("ValIo")
-                                                    ])
-                                                ]),
-                                                v("RestPairs")
-                                            )
-                                        )
-                                    ),
-                                    error_clause()
+                ok_steps(
+                    [
+                        {call_local(KeyText, [v("K")]), ["KeyText"], [error_clause()]},
+                        {encode_json_expr(V, v("V"), Plan, Enums), ["ValIo"], [error_clause()]},
+                        {call_local(EncPairs, [v("Rest")]), ["RestPairs"], [error_clause()]}
+                    ],
+                    ok_t(
+                        cons(
+                            tuple_t([
+                                v("KeyText"),
+                                list_lit([
+                                    i(34),
+                                    call_local(json_escape, [v("KeyText"), v("KeyText")]),
+                                    i(34),
+                                    i(58),
+                                    v("ValIo")
                                 ])
-                            ),
-                            error_clause()
-                        ])
-                    ),
-                    error_clause()
-                ])
+                            ]),
+                            v("RestPairs")
+                        )
+                    )
+                )
             ])
         ]},
         {function, ?ANNO, KeyText, 1, key_text_clauses(K)},
@@ -1253,26 +1210,21 @@ slice_prefix(Orig, Bin) ->
 dec_seq_clauses(Tag, DecElems) ->
     [
         clause([v("Bin")], none, [
-            'case'(call_local(json_expect, [v("Bin"), i(91)]), [
-                ok_bind_clause(
-                    v("Rest0"),
-                    'case'(call_local(json_scan_string, [v("Rest0")]), [
-                        clause([tuple_t([at(ok), v("Obs"), v("Rest1")])], none, [
-                            'case'(
-                                v("Obs"),
-                                tag_clauses(Tag, DecElems) ++
-                                    [
-                                        clause([v("_")], none, [
-                                            err_decode(tuple_t([at(element_type_mismatch), v("Obs")]))
-                                        ])
-                                    ]
-                            )
-                        ]),
-                        other_tail()
-                    ])
-                ),
-                other_tail()
-            ])
+            ok_steps(
+                [
+                    {call_local(json_expect, [v("Bin"), i(91)]), ["Rest0"], [other_tail()]},
+                    {call_local(json_scan_string, [v("Rest0")]), ["Obs", "Rest1"], [other_tail()]}
+                ],
+                'case'(
+                    v("Obs"),
+                    tag_clauses(Tag, DecElems) ++
+                        [
+                            clause([v("_")], none, [
+                                err_decode(tuple_t([at(element_type_mismatch), v("Obs")]))
+                            ])
+                        ]
+                )
+            )
         ])
     ].
 
@@ -1280,50 +1232,53 @@ dec_seq_clauses(Tag, DecElems) ->
 tag_clauses(Tag, DecElems) ->
     [
         clause([Tag], none, [
-            'case'(call_local(json_expect, [v("Rest1"), i(44)]), [
-                ok_bind_clause(
-                    v("Rest2"),
-                    'case'(call_local(json_scan_number, [v("Rest2")]), [
-                        clause(
-                            [tuple_t([at(ok), tuple_pat([at(int), v("Size")]), v("Rest3")])],
-                            [
-                                {op, ?ANNO, 'andalso', remote(erlang, is_integer, [v("Size")]),
-                                    {op, ?ANNO, '>=', v("Size"), i(0)}}
-                            ],
-                            [
-                                'case'(
-                                    v("Size"),
-                                    [
-                                        %% An empty array closes right after the
-                                        %% size — no comma.
-                                        clause([i(0)], none, [call_local(DecElems, [i(0), v("Rest3"), nil()])]),
-                                        clause([v("Size")], none, [
-                                            'case'(call_local(json_expect, [v("Rest3"), i(44)]), [
-                                                ok_bind_clause(
-                                                    v("Rest4"),
-                                                    call_local(DecElems, [
-                                                        v("Size"),
-                                                        v("Rest4"),
-                                                        nil()
-                                                    ])
-                                                ),
-                                                other_tail()
-                                            ])
-                                        ])
-                                    ]
-                                )
-                            ]
-                        ),
-                        clause([tuple_t([at(ok), tuple_pat([at(float), v("_")]), v("_")])], none, [
-                            err_decode(at(bad_sequence_size))
-                        ]),
-                        other_tail()
-                    ])
-                ),
-                other_tail()
-            ])
+            ok_steps(
+                [
+                    {call_local(json_expect, [v("Rest1"), i(44)]), ["Rest2"], [other_tail()]},
+                    size_step("Rest2", "Rest3")
+                ],
+                'case'(
+                    v("Size"),
+                    [
+                        %% An empty array closes right after the
+                        %% size — no comma.
+                        clause([i(0)], none, [call_local(DecElems, [i(0), v("Rest3"), nil()])]),
+                        clause([v("Size")], none, [
+                            'case'(call_local(json_expect, [v("Rest3"), i(44)]), [
+                                ok_bind_clause(
+                                    v("Rest4"),
+                                    call_local(DecElems, [
+                                        v("Size"),
+                                        v("Rest4"),
+                                        nil()
+                                    ])
+                                ),
+                                other_tail()
+                            ])
+                        ])
+                    ]
+                )
+            )
         ])
     ].
+
+%% The size scan of the sequence and map decodes: `{ok, {int, Size},
+%% Rest}' with a non-negative Size; a float size is a bad sequence.
+
+-spec size_step(string(), string()) -> thrift_generator_codec_ast:ok_step().
+size_step(From, To) ->
+    {
+        call_local(json_scan_number, [v(From)]),
+        {[{pat, tuple_pat([at(int), v("Size")])}, To], [
+            {op, ?ANNO, 'andalso', remote(erlang, is_integer, [v("Size")]), {op, ?ANNO, '>=', v("Size"), i(0)}}
+        ]},
+        [
+            clause([tuple_t([at(ok), tuple_pat([at(float), v("_")]), v("_")])], none, [
+                err_decode(at(bad_sequence_size))
+            ]),
+            other_tail()
+        ]
+    }.
 
 -spec dec_elems_forms(wire_type(), atom(), #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
     [erl_parse:abstract_form()].
@@ -1349,40 +1304,34 @@ dec_elems_forms(Elem, DecElems, Plan, Enums) ->
                 ])
             ]),
             clause([i(1), v("Bin"), v("Acc")], none, [
-                'case'(decode_json_expr(Elem, v("Bin"), Plan, Enums), [
-                    %% The value case is the subject of the outer case: its
-                    %% branch names (V, Rest, the catch-all) stay in scope
-                    %% after it, so the destructure and handlers below use
-                    %% distinct names.
-                    clause([tuple_t([at(ok), v("ElemV"), v("ElemRest")])], none, [
-                        'case'(call_local(json_expect, [v("ElemRest"), i(93)]), [
-                            ok_bind_clause(
-                                v("Rest1"),
-                                ok3(remote(lists, reverse, [cons(v("ElemV"), v("Acc"))]), v("Rest1"))
-                            ),
+                ok_steps(
+                    [
+                        {decode_json_expr(Elem, v("Bin"), Plan, Enums), ["ElemV", "ElemRest"], [
+                            other_clause("OtherElem")
+                        ]},
+                        {call_local(json_expect, [v("ElemRest"), i(93)]), ["Rest1"], [
                             other_clause("OtherElemExpect")
-                        ])
-                    ]),
-                    other_clause("OtherElem")
-                ])
+                        ]}
+                    ],
+                    ok3(remote(lists, reverse, [cons(v("ElemV"), v("Acc"))]), v("Rest1"))
+                )
             ]),
             clause([v("N"), v("Bin"), v("Acc")], [{op, ?ANNO, '>', v("N"), i(1)}], [
-                'case'(decode_json_expr(Elem, v("Bin"), Plan, Enums), [
-                    clause([tuple_t([at(ok), v("ElemV"), v("ElemRest")])], none, [
-                        'case'(call_local(json_expect, [v("ElemRest"), i(44)]), [
-                            ok_bind_clause(
-                                v("Rest1"),
-                                call_local(DecElems, [
-                                    {op, ?ANNO, '-', v("N"), i(1)},
-                                    v("Rest1"),
-                                    cons(v("ElemV"), v("Acc"))
-                                ])
-                            ),
+                ok_steps(
+                    [
+                        {decode_json_expr(Elem, v("Bin"), Plan, Enums), ["ElemV", "ElemRest"], [
+                            other_clause("OtherElem")
+                        ]},
+                        {call_local(json_expect, [v("ElemRest"), i(44)]), ["Rest1"], [
                             other_clause("OtherElemExpect")
-                        ])
-                    ]),
-                    other_clause("OtherElem")
-                ])
+                        ]}
+                    ],
+                    call_local(DecElems, [
+                        {op, ?ANNO, '-', v("N"), i(1)},
+                        v("Rest1"),
+                        cons(v("ElemV"), v("Acc"))
+                    ])
+                )
             ])
         ]}
     ].
@@ -1391,97 +1340,52 @@ dec_elems_forms(Elem, DecElems, Plan, Enums) ->
 dec_map_clauses(KeyTag, ValTag, DecPairs) ->
     [
         clause([v("Bin")], none, [
-            'case'(call_local(json_expect, [v("Bin"), i(91)]), [
-                ok_bind_clause(
-                    v("Rest0"),
-                    'case'(call_local(json_scan_string, [v("Rest0")]), [
-                        clause([tuple_t([at(ok), v("KeyTag"), v("Rest1")])], none, [
-                            'case'(v("KeyTag"), [
-                                clause([KeyTag], none, [
-                                    'case'(call_local(json_expect, [v("Rest1"), i(44)]), [
-                                        ok_bind_clause(
-                                            v("Rest2"),
-                                            'case'(call_local(json_scan_string, [v("Rest2")]), [
-                                                clause([tuple_t([at(ok), v("ValTag"), v("Rest3")])], none, [
-                                                    'case'(v("ValTag"), [
-                                                        clause([ValTag], none, [
-                                                            dec_map_tail(DecPairs)
-                                                        ]),
-                                                        clause([v("_")], none, [
-                                                            err_decode(
-                                                                tuple_t([at(element_type_mismatch), v("ValTag")])
-                                                            )
-                                                        ])
-                                                    ])
-                                                ]),
-                                                other_tail()
-                                            ])
-                                        ),
-                                        other_tail()
-                                    ])
-                                ]),
-                                clause([v("_")], none, [
-                                    err_decode(tuple_t([at(element_type_mismatch), v("KeyTag")]))
-                                ])
-                            ])
-                        ]),
-                        other_tail()
+            ok_steps(
+                [
+                    {call_local(json_expect, [v("Bin"), i(91)]), ["Rest0"], [other_tail()]},
+                    {call_local(json_scan_string, [v("Rest0")]), ["KeyTag", "Rest1"], [other_tail()]}
+                ],
+                'case'(v("KeyTag"), [
+                    clause([KeyTag], none, [value_tag_steps(v("Rest1"), ValTag, DecPairs)]),
+                    clause([v("_")], none, [
+                        err_decode(tuple_t([at(element_type_mismatch), v("KeyTag")]))
                     ])
-                ),
-                other_tail()
-            ])
+                ])
+            )
         ])
     ].
 
+%% After a matching key tag: `,', then the value tag — any other tag is
+%% an element_type_mismatch — and the rest of the value.
+
+-spec value_tag_steps(ast(), ast(), atom()) -> ast().
+value_tag_steps(Rest1, ValTag, DecPairs) ->
+    ok_steps(
+        [
+            {call_local(json_expect, [Rest1, i(44)]), ["Rest2"], [other_tail()]},
+            {call_local(json_scan_string, [v("Rest2")]), ["ValTag", "Rest3"], [other_tail()]}
+        ],
+        'case'(v("ValTag"), [
+            clause([ValTag], none, [dec_map_tail(DecPairs)]),
+            clause([v("_")], none, [
+                err_decode(tuple_t([at(element_type_mismatch), v("ValTag")]))
+            ])
+        ])
+    ).
+
 -spec dec_map_tail(atom()) -> ast().
 dec_map_tail(DecPairs) ->
-    'case'(call_local(json_expect, [v("Rest3"), i(44)]), [
-        ok_bind_clause(
-            v("Rest4"),
-            'case'(call_local(json_scan_number, [v("Rest4")]), [
-                clause(
-                    [tuple_t([at(ok), tuple_pat([at(int), v("Size")]), v("Rest5")])],
-                    [
-                        {op, ?ANNO, 'andalso', remote(erlang, is_integer, [v("Size")]),
-                            {op, ?ANNO, '>=', v("Size"), i(0)}}
-                    ],
-                    [
-                        'case'(call_local(json_expect, [v("Rest5"), i(44)]), [
-                            ok_bind_clause(
-                                v("Rest6"),
-                                'case'(call_local(json_expect, [v("Rest6"), i(123)]), [
-                                    ok_bind_clause(
-                                        v("Rest7"),
-                                        'case'(call_local(DecPairs, [v("Size"), v("Rest7"), map_empty()]), [
-                                            ok3_bind_clause(
-                                                v("Pairs"),
-                                                v("Rest8"),
-                                                'case'(
-                                                    call_local(json_expect, [v("Rest8"), i(93)]),
-                                                    [
-                                                        ok_bind_clause(v("Rest9"), ok3(v("Pairs"), v("Rest9"))),
-                                                        other_tail()
-                                                    ]
-                                                )
-                                            ),
-                                            other_tail()
-                                        ])
-                                    ),
-                                    other_tail()
-                                ])
-                            ),
-                            other_tail()
-                        ])
-                    ]
-                ),
-                clause([tuple_t([at(ok), tuple_pat([at(float), v("_")]), v("_")])], none, [
-                    err_decode(at(bad_sequence_size))
-                ]),
-                other_tail()
-            ])
-        ),
-        other_tail()
-    ]).
+    ok_steps(
+        [
+            {call_local(json_expect, [v("Rest3"), i(44)]), ["Rest4"], [other_tail()]},
+            size_step("Rest4", "Rest5"),
+            {call_local(json_expect, [v("Rest5"), i(44)]), ["Rest6"], [other_tail()]},
+            {call_local(json_expect, [v("Rest6"), i(123)]), ["Rest7"], [other_tail()]},
+            {call_local(DecPairs, [v("Size"), v("Rest7"), map_empty()]), ["Pairs", "Rest8"], [other_tail()]},
+            {call_local(json_expect, [v("Rest8"), i(93)]), ["Rest9"], [other_tail()]}
+        ],
+        ok3(v("Pairs"), v("Rest9"))
+    ).
 
 -spec dec_pairs_clauses(atom(), atom()) -> [ast()].
 dec_pairs_clauses(DecPairs, DecPair) ->
@@ -1496,43 +1400,36 @@ dec_pairs_clauses(DecPairs, DecPair) ->
             ])
         ]),
         clause([i(1), v("Bin"), v("Acc")], none, [
-            'case'(call_local(json_scan_string, [v("Bin")]), [
-                clause([tuple_t([at(ok), v("KeyText"), v("Rest0")])], none, [
-                    'case'(call_local(DecPair, [v("KeyText"), v("Rest0")]), [
-                        clause([tuple_t([at(ok), v("Key"), tuple_pat([v("Value"), v("Rest1")])])], none, [
-                            'case'(call_local(json_expect, [v("Rest1"), i(125)]), [
-                                ok_bind_clause(v("Rest2"), ok3(map_put(v("Acc"), v("Key"), v("Value")), v("Rest2"))),
-                                other_tail()
-                            ])
-                        ]),
-                        other_tail()
-                    ])
-                ]),
-                other_tail()
-            ])
+            ok_steps(
+                [
+                    {call_local(json_scan_string, [v("Bin")]), ["KeyText", "Rest0"], [other_tail()]},
+                    {
+                        call_local(DecPair, [v("KeyText"), v("Rest0")]),
+                        ["Key", {pat, tuple_pat([v("Value"), v("Rest1")])}],
+                        [other_tail()]
+                    },
+                    {call_local(json_expect, [v("Rest1"), i(125)]), ["Rest2"], [other_tail()]}
+                ],
+                ok3(map_put(v("Acc"), v("Key"), v("Value")), v("Rest2"))
+            )
         ]),
         clause([v("N"), v("Bin"), v("Acc")], [{op, ?ANNO, '>', v("N"), i(1)}], [
-            'case'(call_local(json_scan_string, [v("Bin")]), [
-                clause([tuple_t([at(ok), v("KeyText"), v("Rest0")])], none, [
-                    'case'(call_local(DecPair, [v("KeyText"), v("Rest0")]), [
-                        clause([tuple_t([at(ok), v("Key"), tuple_pat([v("Value"), v("Rest1")])])], none, [
-                            'case'(call_local(json_expect, [v("Rest1"), i(44)]), [
-                                ok_bind_clause(
-                                    v("Rest2"),
-                                    call_local(DecPairs, [
-                                        {op, ?ANNO, '-', v("N"), i(1)},
-                                        v("Rest2"),
-                                        map_put(v("Acc"), v("Key"), v("Value"))
-                                    ])
-                                ),
-                                other_tail()
-                            ])
-                        ]),
-                        other_tail()
-                    ])
-                ]),
-                other_tail()
-            ])
+            ok_steps(
+                [
+                    {call_local(json_scan_string, [v("Bin")]), ["KeyText", "Rest0"], [other_tail()]},
+                    {
+                        call_local(DecPair, [v("KeyText"), v("Rest0")]),
+                        ["Key", {pat, tuple_pat([v("Value"), v("Rest1")])}],
+                        [other_tail()]
+                    },
+                    {call_local(json_expect, [v("Rest1"), i(44)]), ["Rest2"], [other_tail()]}
+                ],
+                call_local(DecPairs, [
+                    {op, ?ANNO, '-', v("N"), i(1)},
+                    v("Rest2"),
+                    map_put(v("Acc"), v("Key"), v("Value"))
+                ])
+            )
         ])
     ].
 
@@ -1547,28 +1444,14 @@ dec_pair_form(V, KeyFromText, DecPair, Plan, Enums) ->
     [
         {function, ?ANNO, DecPair, 2, [
             clause([v("KeyText"), v("Bin")], none, [
-                'case'(call_local(json_expect, [v("Bin"), i(58)]), [
-                    ok_bind_clause(
-                        v("Rest0"),
-                        'case'(decode_json_expr(V, v("Rest0"), Plan, Enums), [
-                            ok3_bind_clause(
-                                v("Value"),
-                                v("Rest1"),
-                                'case'(call_local(KeyFromText, [v("KeyText")]), [
-                                    ok_bind_clause(v("Key"), ok3(v("Key"), tuple_t([v("Value"), v("Rest1")]))),
-                                    %% The value case above exports `Other' — a
-                                    %% distinct name keeps this handler fresh.
-                                    other_clause("OtherPairKey")
-                                ])
-                            ),
-                            other_tail()
-                        ])
-                    ),
-                    %% The value case is nested in the subject chain —
-                    %% its exported `Other' would make a same-name
-                    %% handler here an unsafe re-bind.
-                    other_clause("OtherPairDecode")
-                ])
+                ok_steps(
+                    [
+                        {call_local(json_expect, [v("Bin"), i(58)]), ["Rest0"], [other_clause("OtherPairDecode")]},
+                        {decode_json_expr(V, v("Rest0"), Plan, Enums), ["Value", "Rest1"], [other_tail()]},
+                        {call_local(KeyFromText, [v("KeyText")]), ["Key"], [other_clause("OtherPairKey")]}
+                    ],
+                    ok3(v("Key"), tuple_t([v("Value"), v("Rest1")]))
+                )
             ])
         ]}
     ].

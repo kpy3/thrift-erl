@@ -79,6 +79,7 @@ Forms are raw `erl_parse` trees like everywhere else in the generator;
     mismatch_fn_tail/0,
     more_tail/0,
     other_tail/0,
+    ok_steps/2,
     'case'/2,
     lc/2,
     map_exact/2,
@@ -272,15 +273,13 @@ chain_fn(Chain, N, F, T, Next, Plan, Enums) ->
     Body =
         'case'(v("Value"), [
             clause([map_exact(name_lit(F#tg_field.name), v("V"))], none, [
-                'case'(encode_wire_expr(T, v("V"), Plan, Enums, ""), [
-                    clause([tuple_t([at(ok), v("E")])], none, [
-                        'case'(Next, [
-                            ok_bind_clause(v("Rest"), ok_t(cons(list_lit([Header, v("E")]), v("Rest")))),
-                            error_clause()
-                        ])
-                    ]),
-                    error_clause()
-                ])
+                ok_steps(
+                    [
+                        {encode_wire_expr(T, v("V"), Plan, Enums, ""), ["E"], [error_clause()]},
+                        {Next, ["Rest"], [error_clause()]}
+                    ],
+                    ok_t(cons(list_lit([Header, v("E")]), v("Rest")))
+                )
             ]),
             clause([v("_")], none, [Next])
         ]),
@@ -761,17 +760,13 @@ container_forms({map, K, V} = T, Plan, Enums) ->
         {function, ?ANNO, EncPairs, 2, [
             clause([nil(), v("Acc")], none, [ok_t(remote(lists, reverse, [v("Acc")]))]),
             clause([cons(tuple_pat([v("K"), v("V")]), v("Rest")), v("Acc")], none, [
-                'case'(encode_elem_expr(K, v("K"), Plan, Enums, "K"), [
-                    clause([tuple_t([at(ok), v("KE")])], none, [
-                        'case'(encode_elem_expr(V, v("V"), Plan, Enums, "V"), [
-                            clause([tuple_t([at(ok), v("VE")])], none, [
-                                call_local(EncPairs, [v("Rest"), cons(tuple_t([v("KE"), v("VE")]), v("Acc"))])
-                            ]),
-                            error_clause()
-                        ])
-                    ]),
-                    error_clause()
-                ])
+                ok_steps(
+                    [
+                        {encode_elem_expr(K, v("K"), Plan, Enums, "K"), ["KE"], [error_clause()]},
+                        {encode_elem_expr(V, v("V"), Plan, Enums, "V"), ["VE"], [error_clause()]}
+                    ],
+                    call_local(EncPairs, [v("Rest"), cons(tuple_t([v("KE"), v("VE")]), v("Acc"))])
+                )
             ])
         ]},
         {function, ?ANNO, Dec, 1, [
@@ -1455,27 +1450,21 @@ repr_decode_container_forms({map, KType, VType} = T, Flavor, Plan, Enums) ->
                 [err_decode(at(bad_map_size))]
             ),
             clause([v("Rest"), v("Size"), v("Acc")], none, [
-                'case'(repr_field_decode(KType, v("Rest"), Flavor, Plan, Enums, "K"), [
-                    ok3_bind_clause(
-                        v("K"),
-                        v("Rest1"),
-                        'case'(repr_field_decode(VType, v("Rest1"), Flavor, Plan, Enums, "V"), [
-                            ok3_bind_clause(
-                                v("V"),
-                                v("Rest2"),
-                                call_local(DecPairs, [
-                                    v("Rest2"),
-                                    {op, ?ANNO, '-', v("Size"), i(1)},
-                                    map_put(v("Acc"), v("K"), v("V"))
-                                ])
-                            ),
-                            clause([at(more)], none, [at(more)]),
-                            error_clause()
-                        ])
-                    ),
-                    clause([at(more)], none, [at(more)]),
-                    error_clause()
-                ])
+                ok_steps(
+                    [
+                        {repr_field_decode(KType, v("Rest"), Flavor, Plan, Enums, "K"), ["K", "Rest1"], [
+                            clause([at(more)], none, [at(more)]), error_clause()
+                        ]},
+                        {repr_field_decode(VType, v("Rest1"), Flavor, Plan, Enums, "V"), ["V", "Rest2"], [
+                            clause([at(more)], none, [at(more)]), error_clause()
+                        ]}
+                    ],
+                    call_local(DecPairs, [
+                        v("Rest2"),
+                        {op, ?ANNO, '-', v("Size"), i(1)},
+                        map_put(v("Acc"), v("K"), v("V"))
+                    ])
+                )
             ])
         ]}
     ].
@@ -1919,15 +1908,13 @@ repr_record_field_body(T, Val, Header, Next, Plan, Enums) ->
     ]).
 
 repr_field_step(T, Val, Header, Next, Flavor, Plan, Enums) ->
-    'case'(repr_field_encode(T, Val, Flavor, Plan, Enums, ""), [
-        clause([tuple_t([at(ok), v("E")])], none, [
-            'case'(Next, [
-                ok_bind_clause(v("Rest"), ok_t(cons(list_lit([Header, v("E")]), v("Rest")))),
-                error_clause()
-            ])
-        ]),
-        error_clause()
-    ]).
+    ok_steps(
+        [
+            {repr_field_encode(T, Val, Flavor, Plan, Enums, ""), ["E"], [error_clause()]},
+            {Next, ["Rest"], [error_clause()]}
+        ],
+        ok_t(cons(list_lit([Header, v("E")]), v("Rest")))
+    ).
 
 %% The per-type encode expression for one bound value: base clauses
 %% inline, enums reuse the wire shape, structs recurse into the same
@@ -2152,15 +2139,13 @@ repr_container_forms({Kind, _} = T, Flavor, Plan, Enums) when Kind =:= list; Kin
         {function, ?ANNO, EncElems, 1, [
             clause([nil()], none, [ok_t(nil())]),
             clause([cons(v("V"), v("Rest"))], none, [
-                'case'(repr_field_encode(Elem, v("V"), Flavor, Plan, Enums, ""), [
-                    clause([tuple_t([at(ok), v("E")])], none, [
-                        'case'(call_local(EncElems, [v("Rest")]), [
-                            ok_bind_clause(v("RestIo"), ok_t(cons(v("E"), v("RestIo")))),
-                            error_clause()
-                        ])
-                    ]),
-                    error_clause()
-                ])
+                ok_steps(
+                    [
+                        {repr_field_encode(Elem, v("V"), Flavor, Plan, Enums, ""), ["E"], [error_clause()]},
+                        {call_local(EncElems, [v("Rest")]), ["RestIo"], [error_clause()]}
+                    ],
+                    ok_t(cons(v("E"), v("RestIo")))
+                )
             ])
         ]}
     ];
@@ -2208,17 +2193,13 @@ repr_container_forms({map, KType, VType} = T, Flavor, Plan, Enums) ->
         {function, ?ANNO, EncPairs, 2, [
             clause([nil(), v("Acc")], none, [ok_t(remote(lists, reverse, [v("Acc")]))]),
             clause([cons(tuple_pat([v("K"), v("V")]), v("Rest")), v("Acc")], none, [
-                'case'(repr_field_encode(KType, v("K"), Flavor, Plan, Enums, "K"), [
-                    clause([tuple_t([at(ok), v("KE")])], none, [
-                        'case'(repr_field_encode(VType, v("V"), Flavor, Plan, Enums, "V"), [
-                            clause([tuple_t([at(ok), v("VE")])], none, [
-                                call_local(EncPairs, [v("Rest"), cons(tuple_t([v("KE"), v("VE")]), v("Acc"))])
-                            ]),
-                            error_clause()
-                        ])
-                    ]),
-                    error_clause()
-                ])
+                ok_steps(
+                    [
+                        {repr_field_encode(KType, v("K"), Flavor, Plan, Enums, "K"), ["KE"], [error_clause()]},
+                        {repr_field_encode(VType, v("V"), Flavor, Plan, Enums, "V"), ["VE"], [error_clause()]}
+                    ],
+                    call_local(EncPairs, [v("Rest"), cons(tuple_t([v("KE"), v("VE")]), v("Acc"))])
+                )
             ])
         ]}
     ].

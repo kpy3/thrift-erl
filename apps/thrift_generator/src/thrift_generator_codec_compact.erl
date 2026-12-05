@@ -88,6 +88,7 @@ Forms are raw `erl_parse` trees like everywhere else in the generator;
     more_tail/0,
     other_tail/0,
     other_clause/1,
+    ok_steps/2,
     'case'/2,
     map_exact/2,
     map_empty/0,
@@ -348,17 +349,13 @@ chain_fn(Chain, N, F, T, NextStep, Plan, Enums, StaticLast) ->
     Body =
         'case'(v("Value"), [
             clause([map_exact(name_lit(F#tg_field.name), v("V"))], none, [
-                'case'(encode_compact_expr(T, v("V"), Plan, Enums), [
-                    clause([tuple_t([at(ok), v("E")])], none, [
-                        'case'(Present, [
-                            ok_bind_clause(
-                                v("Rest"), ok_t(cons(list_lit([Header, v("E")]), v("Rest")))
-                            ),
-                            error_clause()
-                        ])
-                    ]),
-                    error_clause()
-                ])
+                ok_steps(
+                    [
+                        {encode_compact_expr(T, v("V"), Plan, Enums), ["E"], [error_clause()]},
+                        {Present, ["Rest"], [error_clause()]}
+                    ],
+                    ok_t(cons(list_lit([Header, v("E")]), v("Rest")))
+                )
             ]),
             clause([v("_")], none, [Absent])
         ]),
@@ -1043,25 +1040,14 @@ container_forms({map, K, V} = T, Plan, Enums) ->
                     [
                         clause([nil()], none, [ok_t(nil())]),
                         clause([cons(tuple_pat([v("K"), v("V")]), v("Rest"))], none, [
-                            'case'(encode_elem_expr(K, v("K"), Plan, Enums), [
-                                ok_bind_clause(
-                                    v("KE"),
-                                    'case'(encode_elem_expr(V, v("V"), Plan, Enums), [
-                                        ok_bind_clause(
-                                            v("VE"),
-                                            'case'(call_local(EncPairs, [v("Rest")]), [
-                                                ok_bind_clause(
-                                                    v("RestPairs"),
-                                                    ok_t(cons(tuple_t([v("KE"), v("VE")]), v("RestPairs")))
-                                                ),
-                                                error_clause()
-                                            ])
-                                        ),
-                                        error_clause()
-                                    ])
-                                ),
-                                error_clause()
-                            ])
+                            ok_steps(
+                                [
+                                    {encode_elem_expr(K, v("K"), Plan, Enums), ["KE"], [error_clause()]},
+                                    {encode_elem_expr(V, v("V"), Plan, Enums), ["VE"], [error_clause()]},
+                                    {call_local(EncPairs, [v("Rest")]), ["RestPairs"], [error_clause()]}
+                                ],
+                                ok_t(cons(tuple_t([v("KE"), v("VE")]), v("RestPairs")))
+                            )
                         ])
                     ]
             end},
