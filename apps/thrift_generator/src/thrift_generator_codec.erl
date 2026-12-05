@@ -45,10 +45,8 @@ private `enc_*/dec_*` helpers named after the
 rendered element type; enum members are inlined as case clauses at
 every use site.
 
-Forms are built as raw `erl_parse` trees — patterns, binary segment
-options and guards have no convenient `erl_syntax` constructors — so
-`erl_pp` renders them; doc and spec attributes stay syntax trees like
-everywhere else in the emitter.
+Forms are raw `erl_parse` trees like everywhere else in the generator;
+`thrift_generator_emitter_syntax:format/1` renders them.
 """.
 
 -export([module_forms/1, repr_encode_export_entries/1]).
@@ -129,7 +127,7 @@ everywhere else in the emitter.
     spec_form/3
 ]).
 
--define(ANNO, erl_anno:new(0)).
+-include("thrift_generator_form.hrl").
 
 %% Parameter bundles for the repr emission helpers: passing the chain
 %% context as one record keeps arities under the lint ceiling.
@@ -150,17 +148,14 @@ everywhere else in the emitter.
 
 -type wire_type() :: thrift_generator_codec_common:wire_type().
 
-%% A raw `erl_parse' tree (stdlib exports no type for them); the doc and
-%% spec attributes and the returned form list stay syntax trees.
-
--type ast() :: tuple().
+-type ast() :: thrift_generator_codec_ast:ast().
 
 %%--------------------------------------------------------------------
 %% Module assembly
 %%--------------------------------------------------------------------
 
 -doc "Every wire-codec form of the module: per-struct encode/decode functions, container helpers, `binary_codec/1`.".
--spec module_forms(#tg_codec_plan{}) -> erl_syntax:forms().
+-spec module_forms(#tg_codec_plan{}) -> thrift_generator_emitter_syntax:items().
 module_forms(Plan) ->
     %% The synthetic RPC codecs go last: the hooks in service_info reach
     %% them directly, and keeping the declared structs' code layout
@@ -174,7 +169,7 @@ module_forms(Plan) ->
         repr_decode_forms(Plan#tg_codec_plan.declared, Plan, Enums).
 
 -spec struct_blocks([#tg_codec_struct{}], binary(), #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 struct_blocks(Entries, Label, Plan, Enums) ->
     lists:append([
         [
@@ -205,7 +200,7 @@ dec_name(T, Enums) ->
 %%--------------------------------------------------------------------
 
 -spec struct_forms(#tg_codec_struct{}, #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 struct_forms(CS, Plan, Enums) ->
     S = CS#tg_codec_struct.struct,
     {Encode, Decode} = thrift_generator_codec_plan:codec_pair(wire, S#tg_struct.name, Plan),
@@ -217,7 +212,7 @@ struct_forms(CS, Plan, Enums) ->
 %% difference-list shape the generic engine's encode_fields_c walks.
 
 -spec encode_forms(#tg_struct{}, atom(), [wire_type()], #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 encode_forms(S, Encode, FieldTypes, Plan, Enums) ->
     Chain = atom_concat(Encode, <<"_fields">>),
     %% The checks hand off to the FIRST chain function; with no fields
@@ -252,7 +247,7 @@ encode_forms(S, Encode, FieldTypes, Plan, Enums) ->
 -spec chain_forms(
     atom(), [{#tg_field{}, wire_type()}], #tg_codec_plan{}, thrift_generator_codec_common:registry(), pos_integer()
 ) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 chain_forms(Chain, [], _Plan, _Enums, _N) ->
     %% Zero fields: the chain name itself is the terminator.
     [{function, ?ANNO, Chain, 1, [clause([v("_Value")], none, [ok_t(list_lit([i(0)]))])]}];
@@ -265,7 +260,7 @@ chain_forms(Chain, Fields, Plan, Enums, 1) when Fields =/= [] ->
 -spec chain_fns(
     atom(), [{#tg_field{}, wire_type()}], #tg_codec_plan{}, thrift_generator_codec_common:registry(), pos_integer()
 ) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 chain_fns(_Chain, [], _Plan, _Enums, _N) ->
     [];
 chain_fns(Chain, [{F, T}], Plan, Enums, N) ->
@@ -343,7 +338,7 @@ chain_fn_name(Chain, N) ->
 %%--------------------------------------------------------------------
 
 -spec decode_forms(#tg_struct{}, atom(), [wire_type()], #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 decode_forms(S, Decode, FieldTypes, Plan, Enums) ->
     Fields = S#tg_struct.fields,
     FieldsName = atom_concat(Decode, <<"_fields">>),
@@ -650,7 +645,8 @@ decode_base_expr(B, Bin, Suffix) ->
 %% Container helpers
 %%--------------------------------------------------------------------
 
--spec helper_forms(#tg_codec_plan{}, thrift_generator_codec_common:registry()) -> erl_syntax:forms().
+-spec helper_forms(#tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
+    thrift_generator_emitter_syntax:items().
 helper_forms(Plan, Enums) ->
     %% The container inventory is the plan's, computed once for all
     %% backends; dec_string exists only when some field type (at any
@@ -675,7 +671,8 @@ children({set, T, _Impl}) -> [T];
 children({map, K, V}) -> [K, V];
 children(_) -> [].
 
--spec container_forms(wire_type(), #tg_codec_plan{}, thrift_generator_codec_common:registry()) -> erl_syntax:forms().
+-spec container_forms(wire_type(), #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
+    thrift_generator_emitter_syntax:items().
 container_forms({Kind, _} = T, Plan, Enums) when Kind =:= list; Kind =:= set ->
     %% The container header carries the ELEMENT's wire byte; the
     %% container's own byte only appears in the field header.
@@ -953,7 +950,7 @@ repr_decode_name(Decode, Flavor) ->
 %% either; the exactly-one rule is enforced on encode only.
 
 -spec repr_decode_forms([#tg_codec_struct{}], #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 repr_decode_forms(Entries, Plan, Enums) ->
     Convertible = repr_convertible_entries(Entries),
     lists:append([repr_decode_struct_forms(CS, Plan, Enums) || CS <- Convertible]) ++
@@ -1639,7 +1636,7 @@ repr_container_names(T, Enums, Flavor) ->
 %% errors first, and emitting one would leave it unreachable).
 
 -spec repr_encode_forms([#tg_codec_struct{}], #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 repr_encode_forms(Entries, Plan, Enums) ->
     %% Every struct with fields gets the from_map encoder (its values
     %% are maps in map mode and map-repr inputs in record mode);
@@ -1817,8 +1814,8 @@ map_key_present(F, Map) ->
         remote(maps, is_key, [at(field_atom(F#tg_field.name)), Map])}.
 
 missing_required_lc(PresenceTuples) ->
-    %% The filter is a bare expression: raw-AST qualifiers carry no
-    %% `{filter, _}' wrapper (that shape is erl_syntax-only).
+    %% The filter is a bare expression: abstract-format qualifiers
+    %% carry the test directly, with no filter wrapper.
     lc(v("N"), [
         {generate, ?ANNO, tuple_pat([v("N"), v("P")]), list_lit(PresenceTuples)},
         {op, ?ANNO, 'not', v("P")}

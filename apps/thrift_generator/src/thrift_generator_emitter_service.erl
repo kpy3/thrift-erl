@@ -28,13 +28,21 @@ Split out of the core emitter: everything here is about services, while
 the core builds the types module and its codecs. The type mapping for
 callback specs and the record/naming helpers stay in the core emitter;
 the shared form-building vocabulary lives in
-`thrift_generator_emitter_syntax`.
+`thrift_generator_codec_ast` and `thrift_generator_emitter_syntax`.
 """.
 
 -export([service_sources/3]).
 
+-export_type([items/0]).
+
 -include("thrift_generator.hrl").
 -include("thrift_generator_model.hrl").
+
+-include("thrift_generator_form.hrl").
+
+-type ast() :: thrift_generator_codec_ast:ast().
+-type item() :: thrift_generator_emitter_syntax:item().
+-type items() :: thrift_generator_emitter_syntax:items().
 
 %% The client's default per-call timeout mirrors the runtime's
 %% `thrift_runtime_options:connect_timeout` default.
@@ -45,7 +53,7 @@ the shared form-building vocabulary lives in
 %%--------------------------------------------------------------------
 
 -spec service_sources(#tg_service{}, #tg_module{}, #ectx{}) ->
-    [{module(), erl_syntax:forms(), undefined}].
+    [{module(), items(), undefined}].
 service_sources(Svc, Mod, Ctx) ->
     TypesMod = maps:get(Mod#tg_module.name, Ctx#ectx.type_modules),
     HandlerMod = service_module(Mod, Svc#tg_service.name, handler),
@@ -137,7 +145,7 @@ kind_suffix(server) ->
 kind_suffix(client) ->
     <<"_client">>.
 
--spec handler_forms(#tg_service{}, #tg_module{}, module(), #ectx{}) -> erl_syntax:forms().
+-spec handler_forms(#tg_service{}, #tg_module{}, module(), #ectx{}) -> items().
 handler_forms(Svc, Mod, HandlerMod, Ctx) ->
     Doc =
         unicode:characters_to_binary([
@@ -234,7 +242,7 @@ expand_structs([Name | Rest], ByName, Seen) ->
             expand_structs(lists:append(FieldRefs) ++ Rest, ByName, Seen#{Name => true})
     end.
 
--spec callback_form(#tg_function{}, #ectx{}) -> erl_syntax:forms().
+-spec callback_form(#tg_function{}, #ectx{}) -> items().
 callback_form(F, Ctx) ->
     ParamTypes = [thrift_generator_ir:erlang_type(Field#tg_field.type, Ctx) || Field <- F#tg_function.params],
     RetType = thrift_generator_emitter_syntax:remote_type(thrift_runtime_service, handler_result),
@@ -283,14 +291,16 @@ callback_doc(F) ->
             end
     end.
 
-%% -callback Name/Arity :: FunType — the payload mixes a tree with a
-%% name/arity pair, so it is assembled by hand rather than abstracted.
+%% -callback Name/Arity :: FunType — the payload pairs a name/arity
+%% with the constrained function types.
 
--spec callback_attribute(binary(), arity(), erl_syntax:syntaxTree()) -> erl_syntax:forms().
+-spec callback_attribute(binary(), arity(), ast()) -> [item()].
 callback_attribute(Name, Arity, FunType) ->
-    [{attribute, erl_anno:new(0), callback, {{thrift_generator_emitter_syntax:function_atom(Name), Arity}, [FunType]}}].
+    [
+        {attribute, ?ANNO, callback, {{thrift_generator_emitter_syntax:function_atom(Name), Arity}, [FunType]}}
+    ].
 
--spec server_forms(#tg_service{}, #tg_module{}, module(), module()) -> erl_syntax:forms().
+-spec server_forms(#tg_service{}, #tg_module{}, module(), module()) -> items().
 server_forms(Svc, Mod, TypesMod, ServerMod) ->
     Doc =
         unicode:characters_to_binary([
@@ -303,52 +313,46 @@ server_forms(Svc, Mod, TypesMod, ServerMod) ->
             ),
             service_doc_suffix(Svc)
         ]),
-    V = thrift_generator_emitter_syntax:var_fun(),
     %% The representation bridge (`record_api`, `types`) applies to every
     %% start; the single-service `service' injection only to ones without
     %% a `services' map — the runtime's strict validation reads both as
     %% mixing service modes, and the multiplex dispatch never consults
     %% the single-service key.
     BridgeUpdate =
-        erl_syntax:map_expr(
-            V("Opts"),
-            [
-                thrift_generator_emitter_syntax:map_field(record_api, thrift_generator_emitter_syntax:abstract(true)),
-                thrift_generator_emitter_syntax:map_field(types, thrift_generator_emitter_syntax:abstract(TypesMod))
-            ]
-        ),
+        thrift_generator_codec_ast:map_update(thrift_generator_codec_ast:v("Opts"), [
+            thrift_generator_emitter_syntax:map_field(record_api, thrift_generator_emitter_syntax:abstract(true)),
+            thrift_generator_emitter_syntax:map_field(types, thrift_generator_emitter_syntax:abstract(TypesMod))
+        ]),
+    %% The plain atom, not ?MODULE: nothing expands macros in a form.
     ServiceUpdate =
-        erl_syntax:map_expr(
-            V("Injected"),
-            [
-                %% The plain atom, not ?MODULE: `revert_forms' does not
-                %% expand macros.
-                thrift_generator_emitter_syntax:map_field(service, thrift_generator_emitter_syntax:abstract(ServerMod))
-            ]
-        ),
+        thrift_generator_codec_ast:map_update(thrift_generator_codec_ast:v("Injected"), [
+            thrift_generator_emitter_syntax:map_field(service, thrift_generator_emitter_syntax:abstract(ServerMod))
+        ]),
     ModeCase =
-        erl_syntax:case_expr(
-            thrift_generator_emitter_syntax:application(maps, is_key, [
-                erl_syntax:atom(services), V("Opts")
+        thrift_generator_codec_ast:'case'(
+            thrift_generator_codec_ast:remote(maps, is_key, [
+                thrift_generator_codec_ast:at(services), thrift_generator_codec_ast:v("Opts")
             ]),
             [
-                erl_syntax:clause([erl_syntax:atom(true)], none, [V("Injected")]),
-                erl_syntax:clause([erl_syntax:atom(false)], none, [ServiceUpdate])
+                thrift_generator_codec_ast:clause([thrift_generator_codec_ast:at(true)], none, [
+                    thrift_generator_codec_ast:v("Injected")
+                ]),
+                thrift_generator_codec_ast:clause([thrift_generator_codec_ast:at(false)], none, [ServiceUpdate])
             ]
         ),
     thrift_generator_emitter_syntax:header(ServerMod, Mod#tg_module.path) ++
         thrift_generator_emitter_syntax:moduledoc_form(Doc) ++
-        [thrift_generator_emitter_syntax:attribute(behaviour, thrift_runtime_service)] ++
         [
+            thrift_generator_emitter_syntax:attribute(behaviour, thrift_runtime_service),
             thrift_generator_emitter_syntax:export_form([{service_info, 0}, {start_link, 1}, {stop, 1}, {port, 1}])
         ] ++
         %% The runtime serves one service: pick it out of the types
         %% module's per-file map.
         thrift_generator_emitter_syntax:fn_form(service_info, [
-            erl_syntax:clause([], none, [
-                erl_syntax:application(erl_syntax:atom(maps), erl_syntax:atom(get), [
+            thrift_generator_codec_ast:clause([], none, [
+                thrift_generator_codec_ast:remote(maps, get, [
                     thrift_generator_emitter_syntax:abstract(Svc#tg_service.name),
-                    thrift_generator_emitter_syntax:application(TypesMod, service_info, [])
+                    thrift_generator_codec_ast:remote(TypesMod, service_info, [])
                 ])
             ])
         ]) ++
@@ -362,36 +366,31 @@ server_forms(Svc, Mod, TypesMod, ServerMod) ->
             >>
         ) ++
         thrift_generator_emitter_syntax:fn_form(start_link, [
-            erl_syntax:clause(
-                [V("Opts")], none, [
-                    thrift_generator_emitter_syntax:application(thrift_runtime_server, start_link, [
-                        erl_syntax:application(erl_syntax:atom(server_opts), [V("Opts")])
-                    ])
-                ]
-            )
+            thrift_generator_codec_ast:clause([thrift_generator_codec_ast:v("Opts")], none, [
+                thrift_generator_codec_ast:remote(thrift_runtime_server, start_link, [
+                    thrift_generator_codec_ast:call_local(server_opts, [thrift_generator_codec_ast:v("Opts")])
+                ])
+            ])
         ]) ++
         thrift_generator_emitter_syntax:fn_form(server_opts, [
-            erl_syntax:clause(
-                [V("Opts")], none, [
-                    erl_syntax:match_expr(V("Injected"), BridgeUpdate),
-                    ModeCase
-                ]
-            )
+            thrift_generator_codec_ast:clause([thrift_generator_codec_ast:v("Opts")], none, [
+                thrift_generator_codec_ast:match(thrift_generator_codec_ast:v("Injected"), BridgeUpdate), ModeCase
+            ])
         ]) ++
         thrift_generator_emitter_syntax:doc_form(undefined, <<"Stops the server and every connection it accepted.">>) ++
         thrift_generator_emitter_syntax:fn_form(stop, [
-            erl_syntax:clause(
-                [V("Pid")], none, [thrift_generator_emitter_syntax:application(thrift_runtime_server, stop, [V("Pid")])]
-            )
+            thrift_generator_codec_ast:clause([thrift_generator_codec_ast:v("Pid")], none, [
+                thrift_generator_codec_ast:remote(thrift_runtime_server, stop, [thrift_generator_codec_ast:v("Pid")])
+            ])
         ]) ++
         thrift_generator_emitter_syntax:doc_form(undefined, <<"The port the server listens on.">>) ++
         thrift_generator_emitter_syntax:fn_form(port, [
-            erl_syntax:clause(
-                [V("Pid")], none, [thrift_generator_emitter_syntax:application(thrift_runtime_server, port, [V("Pid")])]
-            )
+            thrift_generator_codec_ast:clause([thrift_generator_codec_ast:v("Pid")], none, [
+                thrift_generator_codec_ast:remote(thrift_runtime_server, port, [thrift_generator_codec_ast:v("Pid")])
+            ])
         ]).
 
--spec client_forms(#tg_service{}, #tg_module{}, module(), module(), #ectx{}) -> erl_syntax:forms().
+-spec client_forms(#tg_service{}, #tg_module{}, module(), module(), #ectx{}) -> items().
 client_forms(Svc, Mod, ServerMod, ClientMod, Ctx) ->
     Doc =
         unicode:characters_to_binary([
@@ -424,50 +423,40 @@ client_forms(Svc, Mod, ServerMod, ClientMod, Ctx) ->
 %% `Name/(N+1)` the call itself. Non-oneway replies come back through
 %% `thrift_runtime_rpc:call_result_from_wire`, so records surface here.
 
--spec client_fn(#tg_function{}, #ectx{}) ->
-    {[erl_syntax:forms()], [erl_syntax:forms()]}.
+-spec client_fn(#tg_function{}, #ectx{}) -> {[{atom(), arity()}], items()}.
 client_fn(F, Ctx) ->
     Name = thrift_generator_emitter_syntax:function_atom(F#tg_function.name),
     NParams = length(F#tg_function.params),
-    ShortArgs = [erl_syntax:variable("Client")] ++ param_vars(NParams),
-    LongArgs = ShortArgs ++ [erl_syntax:variable("Timeout")],
-    ShortCall = erl_syntax:application(
-        erl_syntax:atom(Name), ShortArgs ++ [thrift_generator_emitter_syntax:abstract(?DEFAULT_TIMEOUT)]
+    ShortArgs = [thrift_generator_codec_ast:v("Client")] ++ param_vars(NParams),
+    LongArgs = ShortArgs ++ [thrift_generator_codec_ast:v("Timeout")],
+    ShortCall = thrift_generator_codec_ast:call_local(
+        Name, ShortArgs ++ [thrift_generator_codec_ast:i(?DEFAULT_TIMEOUT)]
     ),
     %% The descriptors are embedded literally, not resolved through
     %% `TypesMod:function_info/2': that table is method-name keyed and
     %% same-named methods of another service of one file would hand this
     %% client a foreign descriptor.
     WireArgs =
-        erl_syntax:application(
-            erl_syntax:atom(thrift_runtime_rpc),
-            erl_syntax:atom(args_to_wire),
-            [
-                thrift_generator_emitter_syntax:abstract(thrift_generator_ir:params_desc(F, Ctx)),
-                erl_syntax:list(param_vars(NParams))
-            ]
-        ),
+        thrift_generator_codec_ast:remote(thrift_runtime_rpc, args_to_wire, [
+            thrift_generator_emitter_syntax:abstract(thrift_generator_ir:params_desc(F, Ctx)),
+            thrift_generator_codec_ast:list_lit(param_vars(NParams))
+        ]),
     WireName = thrift_generator_emitter_syntax:abstract(F#tg_function.name),
     LongBody =
         case F#tg_function.oneway of
             true ->
                 [client_bridge_call(oneway, WireName, WireArgs)];
             false ->
-                RawCall = client_bridge_call(call, WireName, WireArgs),
                 [
-                    erl_syntax:application(
-                        erl_syntax:atom(thrift_runtime_rpc),
-                        erl_syntax:atom(call_result_from_wire),
-                        [
-                            thrift_generator_emitter_syntax:abstract(thrift_generator_ir:reply_desc(F, Ctx)),
-                            thrift_generator_emitter_syntax:abstract(thrift_generator_ir:exceptions_desc(F, Ctx)),
-                            RawCall
-                        ]
-                    )
+                    thrift_generator_codec_ast:remote(thrift_runtime_rpc, call_result_from_wire, [
+                        thrift_generator_emitter_syntax:abstract(thrift_generator_ir:reply_desc(F, Ctx)),
+                        thrift_generator_emitter_syntax:abstract(thrift_generator_ir:exceptions_desc(F, Ctx)),
+                        client_bridge_call(call, WireName, WireArgs)
+                    ])
                 ]
         end,
-    ShortClause = erl_syntax:clause(ShortArgs, none, [ShortCall]),
-    LongClause = erl_syntax:clause(LongArgs, none, LongBody),
+    ShortClause = thrift_generator_codec_ast:clause(ShortArgs, none, [ShortCall]),
+    LongClause = thrift_generator_codec_ast:clause(LongArgs, none, LongBody),
     Exports = [{Name, NParams + 1}, {Name, NParams + 2}],
     Forms =
         thrift_generator_emitter_syntax:doc_form(F#tg_function.doc, short_client_doc(F)) ++
@@ -481,19 +470,11 @@ client_fn(F, Ctx) ->
 %% The long-form wrapper delegates to `thrift_runtime_client` either the
 %% oneway or the request/response call; both take the same shape.
 
--spec client_bridge_call(oneway | call, erl_syntax:syntaxTree(), erl_syntax:syntaxTree()) ->
-    erl_syntax:syntaxTree().
+-spec client_bridge_call(oneway | call, ast(), ast()) -> ast().
 client_bridge_call(Method, FunName, WireArgs) ->
-    erl_syntax:application(
-        erl_syntax:atom(thrift_runtime_client),
-        erl_syntax:atom(Method),
-        [
-            erl_syntax:variable("Client"),
-            FunName,
-            WireArgs,
-            erl_syntax:variable("Timeout")
-        ]
-    ).
+    thrift_generator_codec_ast:remote(thrift_runtime_client, Method, [
+        thrift_generator_codec_ast:v("Client"), FunName, WireArgs, thrift_generator_codec_ast:v("Timeout")
+    ]).
 
 %% Built-in client method docs; the IDL doc comment of the function
 %% (when present) is prepended by doc_form/2.
@@ -538,35 +519,36 @@ long_client_doc(F) ->
             )
     end.
 
--spec param_vars(pos_integer()) -> [erl_syntax:syntaxTree()].
+-spec param_vars(pos_integer()) -> [ast()].
 param_vars(N) ->
-    [erl_syntax:variable("P" ++ integer_to_list(I)) || I <- lists:seq(1, N)].
+    [thrift_generator_codec_ast:v("P" ++ integer_to_list(I)) || I <- lists:seq(1, N)].
 
--spec spec_form(#tg_function{}, arity(), erl_syntax:syntaxTree()) -> erl_syntax:forms().
+-spec spec_form(#tg_function{}, arity(), ast()) -> [item()].
 spec_form(F, Arity, RetType) ->
     ArgTypes =
         [thrift_generator_emitter_syntax:raw_type(pid)] ++
             lists:duplicate(Arity - 1, thrift_generator_emitter_syntax:raw_type(term)),
     FunType = thrift_generator_emitter_syntax:fun_type(ArgTypes, RetType),
     [
-        {attribute, erl_anno:new(0), spec,
+        {attribute, ?ANNO, spec,
             {{thrift_generator_emitter_syntax:function_atom(F#tg_function.name), Arity}, [FunType]}}
     ].
 
--spec call_ret() -> erl_syntax:syntaxTree().
+-spec call_ret() -> ast().
 call_ret() ->
     thrift_generator_emitter_syntax:remote_type(thrift_runtime_client, call_result).
 
 %% `ok | {error, term()}` for oneway, `thrift_runtime_client:call_result()`
 %% for regular calls.
 
--spec oneway_ret(#tg_function{}) -> erl_syntax:syntaxTree().
+-spec oneway_ret(#tg_function{}) -> ast().
 oneway_ret(F) ->
     case F#tg_function.oneway of
         true ->
-            Anno = erl_anno:new(0),
             thrift_generator_emitter_syntax:ok_error_type(
-                Anno, thrift_generator_emitter_syntax:term_type(), thrift_generator_emitter_syntax:error_term_type(Anno)
+                ?ANNO,
+                thrift_generator_emitter_syntax:term_type(),
+                thrift_generator_emitter_syntax:error_term_type(?ANNO)
             );
         false ->
             call_ret()
@@ -575,7 +557,7 @@ oneway_ret(F) ->
 %% Both starts share the options map with `service` inserted; only the
 %% runtime entry point and the linking promise differ.
 
--spec start_form(module()) -> erl_syntax:forms().
+-spec start_form(module()) -> items().
 start_form(ServerMod) ->
     client_start_form(
         ServerMod,
@@ -587,7 +569,7 @@ start_form(ServerMod) ->
         >>
     ).
 
--spec start_link_form(module()) -> erl_syntax:forms().
+-spec start_link_form(module()) -> items().
 start_link_form(ServerMod) ->
     client_start_form(
         ServerMod,
@@ -598,29 +580,20 @@ start_link_form(ServerMod) ->
         >>
     ).
 
--spec client_start_form(module(), start | start_link, binary()) -> erl_syntax:forms().
+-spec client_start_form(module(), start | start_link, binary()) -> items().
 client_start_form(ServerMod, RuntimeFun, Doc) ->
     MapUpdate =
-        erl_syntax:map_expr(
-            erl_syntax:variable("Opts"),
-            [thrift_generator_emitter_syntax:map_field(service, thrift_generator_emitter_syntax:abstract(ServerMod))]
-        ),
+        thrift_generator_codec_ast:map_update(thrift_generator_codec_ast:v("Opts"), [
+            thrift_generator_emitter_syntax:map_field(service, thrift_generator_emitter_syntax:abstract(ServerMod))
+        ]),
     thrift_generator_emitter_syntax:doc_form(undefined, Doc) ++
         thrift_generator_emitter_syntax:fn_form(RuntimeFun, [
-            erl_syntax:clause(
-                [erl_syntax:variable("Opts")],
-                none,
-                [
-                    erl_syntax:application(
-                        erl_syntax:atom(thrift_runtime_client),
-                        erl_syntax:atom(RuntimeFun),
-                        [MapUpdate]
-                    )
-                ]
-            )
+            thrift_generator_codec_ast:clause([thrift_generator_codec_ast:v("Opts")], none, [
+                thrift_generator_codec_ast:remote(thrift_runtime_client, RuntimeFun, [MapUpdate])
+            ])
         ]).
 
--spec stop_form() -> erl_syntax:forms().
+-spec stop_form() -> items().
 stop_form() ->
     thrift_generator_emitter_syntax:doc_form(
         undefined,
@@ -630,15 +603,7 @@ stop_form() ->
         >>
     ) ++
         thrift_generator_emitter_syntax:fn_form(stop, [
-            erl_syntax:clause(
-                [erl_syntax:variable("Pid")],
-                none,
-                [
-                    erl_syntax:application(
-                        erl_syntax:atom(thrift_runtime_client),
-                        erl_syntax:atom(stop),
-                        [erl_syntax:variable("Pid")]
-                    )
-                ]
-            )
+            thrift_generator_codec_ast:clause([thrift_generator_codec_ast:v("Pid")], none, [
+                thrift_generator_codec_ast:remote(thrift_runtime_client, stop, [thrift_generator_codec_ast:v("Pid")])
+            ])
         ]).

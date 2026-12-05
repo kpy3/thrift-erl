@@ -47,10 +47,8 @@ Nested struct refs call the decode body directly (the `]`-fold belongs
 to the top level only), including cross-module refs through the target
 module's exported body function and namespace prefix.
 
-Forms are built as raw `erl_parse` trees — patterns, guards and the
-`try ... catch` key conversions have no convenient `erl_syntax`
-constructors — so `erl_pp` renders them; doc and spec attributes stay
-syntax trees like everywhere else in the emitter.
+Forms are raw `erl_parse` trees like everywhere else in the generator;
+`thrift_generator_emitter_syntax:format/1` renders them.
 """.
 
 -export([module_forms/1]).
@@ -58,9 +56,9 @@ syntax trees like everywhere else in the emitter.
 -include("thrift_generator.hrl").
 -include("thrift_generator_model.hrl").
 
-%% The raw `erl_parse' vocabulary is shared with the binary and compact
-%% codec emitters; the JSON-specific shapes (tags, scanner primitives,
-%% key text conversions) stay local to this module.
+%% The raw `erl_parse` vocabulary is shared with every emitter; the
+%% JSON-specific shapes (tags, scanner primitives, key text
+%% conversions) stay local to this module.
 
 -import(thrift_generator_codec_ast, [
     v/1,
@@ -145,7 +143,7 @@ syntax trees like everywhere else in the emitter.
     json_field_id
 ]).
 
--define(ANNO, erl_anno:new(0)).
+-include("thrift_generator_form.hrl").
 
 -type wire_type() :: thrift_generator_codec_common:wire_type().
 -type ast() :: thrift_generator_codec_ast:ast().
@@ -158,7 +156,7 @@ syntax trees like everywhere else in the emitter.
 Every JSON wire-codec form of the module: per-struct encode/decode
 functions, container and scanner helpers, `json_codec/1`.
 """.
--spec module_forms(#tg_codec_plan{}) -> erl_syntax:forms().
+-spec module_forms(#tg_codec_plan{}) -> thrift_generator_emitter_syntax:items().
 module_forms(Plan) ->
     %% The synthetic RPC codecs go last: the hooks in service_info reach
     %% them directly, and keeping the declared structs' code layout
@@ -194,7 +192,7 @@ module_forms(Plan) ->
         ServiceBlocks.
 
 -spec struct_blocks([#tg_codec_struct{}], #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 struct_blocks(Entries, Plan, Enums) ->
     lists:append([
         [
@@ -240,7 +238,7 @@ dec_name(T, Enums) ->
 %%--------------------------------------------------------------------
 
 -spec struct_forms(#tg_codec_struct{}, #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 struct_forms(CS, Plan, Enums) ->
     S = CS#tg_codec_struct.struct,
     {Encode, Decode} = thrift_generator_codec_plan:codec_pair(json, S#tg_struct.name, Plan),
@@ -258,7 +256,7 @@ struct_forms(CS, Plan, Enums) ->
 %% join-at-the-top shape on the bench structs.
 
 -spec encode_forms(#tg_struct{}, atom(), [wire_type()], #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 encode_forms(S, Encode, FieldTypes, Plan, Enums) ->
     Chain = atom_concat(Encode, <<"_fields">>),
     %% The checks hand off to the FIRST chain function; with no fields
@@ -302,7 +300,7 @@ encode_forms(S, Encode, FieldTypes, Plan, Enums) ->
 -spec chain_forms(
     atom(), [{#tg_field{}, wire_type()}], #tg_codec_plan{}, thrift_generator_codec_common:registry(), pos_integer()
 ) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 chain_forms(Chain, [], _Plan, _Enums, _N) ->
     %% Zero fields: the chain name itself answers the empty accumulator.
     [{function, ?ANNO, Chain, 3, [clause([v("_Value"), v("_Comma"), v("_Acc")], none, [ok_t(nil())])]}];
@@ -319,7 +317,7 @@ chain_forms(Chain, Fields, Plan, Enums, 1) when Fields =/= [] ->
 -spec chain_fns(
     atom(), [{#tg_field{}, wire_type()}], #tg_codec_plan{}, thrift_generator_codec_common:registry(), pos_integer()
 ) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 chain_fns(_Chain, [], _Plan, _Enums, _N) ->
     [];
 chain_fns(Chain, [{F, T}], Plan, Enums, N) ->
@@ -353,7 +351,7 @@ absent_call({next, Name}) ->
         integer() => pos_integer()
     }
 ) ->
-    erl_syntax:forms().
+    erl_parse:abstract_form().
 chain_fn(Chain, N, F, {base, uuid}, NextStep, _Plan, _Enums) ->
     %% A present uuid field never produces a chunk: the constant error
     %% fires before the value is read. An absent one skips on to the
@@ -525,7 +523,7 @@ int_range(B, V) ->
 %%--------------------------------------------------------------------
 
 -spec decode_forms(#tg_struct{}, atom(), [wire_type()], #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 decode_forms(S, Decode, FieldTypes, Plan, Enums) ->
     Fields = S#tg_struct.fields,
     FieldsName = atom_concat(Decode, <<"_fields">>),
@@ -662,50 +660,45 @@ done_clauses(Bits) ->
 -spec field_clauses(atom()) -> [ast()].
 field_clauses(Decode) ->
     Dispatch = atom_concat(Decode, <<"_field_value">>),
-    %% The template's NamePut/V/Acc bindings must match the names put_acc/3
-    %% wraps; merl env keys correspond to quoted '@Name'/'_@Name' holes.
+    %% The NamePut/V/Acc bindings must match the names put_acc/3 wraps.
     PutAcc = put_acc(v("NamePut"), v("V"), v("Acc")),
-    Clause = merl:qquote(0, field_clause_template(), [
-        {'Dispatch', erl_syntax:atom(Dispatch)},
-        {'PutAcc', PutAcc}
-    ]),
-    [erl_syntax:revert(Clause)].
-
--spec field_clause_template() -> [string()].
-field_clause_template() ->
+    Field =
+        'case'(call_local(Dispatch, [v("Id"), v("Tag"), v("Rest4"), v("Req")]), [
+            clause(
+                [tuple_t([at(ok), v("V"), v("Rest5"), v("Req1"), v("NamePut")])],
+                none,
+                [tuple_t([at(ok), PutAcc, v("Req1"), v("Rest5")])]
+            ),
+            clause([v("OtherDispatch")], none, [v("OtherDispatch")])
+        ]),
     [
-        "(Bin, Req, Acc) ->",
-        "    case json_scan_string(Bin) of",
-        "        {ok, IdText, Rest0} ->",
-        "            case json_field_id(IdText) of",
-        "                {ok, Id} ->",
-        "                    case json_expect(Rest0, 58) of",
-        "                        {ok, Rest1} ->",
-        "                            case json_expect(Rest1, 123) of",
-        "                                {ok, Rest2} ->",
-        "                                    case json_scan_string(Rest2) of",
-        "                                        {ok, Tag, Rest3} ->",
-        "                                            case json_expect(Rest3, 58) of",
-        "                                                {ok, Rest4} ->",
-        "                                                    case '@Dispatch'(Id, Tag, Rest4, Req) of",
-        "                                                        {ok, V, Rest5, Req1, NamePut} ->",
-        "                                                            {ok, _@PutAcc, Req1, Rest5};",
-        "                                                        OtherDispatch ->",
-        "                                                            OtherDispatch",
-        "                                                    end;",
-        "                                                OtherColon2 -> OtherColon2",
-        "                                            end;",
-        "                                        OtherTag -> OtherTag",
-        "                                    end;",
-        "                                OtherOpen -> OtherOpen",
-        "                            end;",
-        "                        OtherColon1 -> OtherColon1",
-        "                    end;",
-        "                OtherId -> OtherId",
-        "            end;",
-        "        OtherScan -> OtherScan",
-        "    end"
+        clause([v("Bin"), v("Req"), v("Acc")], none, [
+            scan_steps(
+                [
+                    {json_scan_string, [v("Bin")], ["IdText", "Rest0"], "OtherScan"},
+                    {json_field_id, [v("IdText")], ["Id"], "OtherId"},
+                    {json_expect, [v("Rest0"), i(58)], ["Rest1"], "OtherColon1"},
+                    {json_expect, [v("Rest1"), i(123)], ["Rest2"], "OtherOpen"},
+                    {json_scan_string, [v("Rest2")], ["Tag", "Rest3"], "OtherTag"},
+                    {json_expect, [v("Rest3"), i(58)], ["Rest4"], "OtherColon2"}
+                ],
+                Field
+            )
+        ])
     ].
+
+%% `case Fun(Args) of {ok, Binds...} -> Next; Other -> Other end', nested
+%% one level per scan step of one `"id":{"tag":value}` entry: a failed
+%% scan hands its answer straight up.
+
+-spec scan_steps([{atom(), [ast()], [string()], string()}], ast()) -> ast().
+scan_steps([], Inner) ->
+    Inner;
+scan_steps([{Fun, Args, Binds, Other} | Rest], Inner) ->
+    'case'(call_local(Fun, Args), [
+        clause([tuple_t([at(ok) | [v(Bind) || Bind <- Binds]])], none, [scan_steps(Rest, Inner)]),
+        clause([v(Other)], none, [v(Other)])
+    ]).
 
 %% The accumulator update: unknown ids leave the map untouched.
 
@@ -887,7 +880,8 @@ decode_json_expr({map, _, _} = T, Bin, _Plan, Enums) ->
 %% Container helpers
 %%--------------------------------------------------------------------
 
--spec container_forms(wire_type(), #tg_codec_plan{}, thrift_generator_codec_common:registry()) -> erl_syntax:forms().
+-spec container_forms(wire_type(), #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
+    thrift_generator_emitter_syntax:items().
 container_forms({Kind, _} = T, Plan, Enums) when Kind =:= list; Kind =:= set ->
     Elem = thrift_generator_codec_common:elem_type(T),
     Tag = bin_lit(json_tag(Elem)),
@@ -995,7 +989,7 @@ map_key_supported(_T) ->
 -spec container_map_forms(
     wire_type(), wire_type(), wire_type(), #tg_codec_plan{}, thrift_generator_codec_common:registry()
 ) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 container_map_forms(T, K, V, Plan, Enums) ->
     Enc = enc_name(T, Enums),
     Dec = dec_name(T, Enums),
@@ -1334,7 +1328,7 @@ tag_clauses(Tag, DecElems) ->
     ].
 
 -spec dec_elems_forms(wire_type(), atom(), #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    [erl_syntax:forms()].
+    [erl_parse:abstract_form()].
 dec_elems_forms({base, uuid}, DecElems, _Plan, _Enums) ->
     [
         {function, ?ANNO, DecElems, 3, [
@@ -1550,7 +1544,7 @@ dec_pairs_clauses(DecPairs, DecPair) ->
 %% loop's destructure free of the body's exported names.
 
 -spec dec_pair_form(wire_type(), atom(), atom(), #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 dec_pair_form(V, KeyFromText, DecPair, Plan, Enums) ->
     [
         {function, ?ANNO, DecPair, 2, [
@@ -1585,7 +1579,7 @@ dec_pair_form(V, KeyFromText, DecPair, Plan, Enums) ->
 %% Shared helper emission (mirrors of the generic JSON engine)
 %%--------------------------------------------------------------------
 
--spec helper_forms(atom()) -> erl_syntax:forms().
+-spec helper_forms(atom()) -> thrift_generator_emitter_syntax:items().
 helper_forms(json_skip_ws) ->
     [
         {function, ?ANNO, json_skip_ws, 1, [

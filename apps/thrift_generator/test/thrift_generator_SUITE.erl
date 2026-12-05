@@ -728,7 +728,7 @@ empty_union_no_dead_code(Config) ->
 %% accumulation: plain string runs return a binary:part slice (the
 %% legacy cons loop only runs past the first escape), number tokens come
 %% back as slices with a float flag, and json_escape returns plain
-%% binaries untouched. (The pins match erl_prettypr's concrete layout.)
+%% binaries untouched. (The pins match erl_pp's concrete layout.)
 
 json_fast_path_helpers(Config) ->
     Path = write_snippet(
@@ -765,7 +765,7 @@ json_fast_path_helpers(Config) ->
 %% atoms and binary names, registered in a `repr_index/1` the runtime
 %% probes instead of walking descriptors. Behavior must match the
 %% descriptor engine exactly, including the binary-key-first lookup and
-%% the error terms. (The pins match erl_prettypr's concrete layout.)
+%% the error terms. (The pins match erl_pp's concrete layout.)
 
 repr_direct_converters(Config) ->
     Path = write_snippet(
@@ -910,7 +910,7 @@ repr_wide_struct(Config) ->
 %% Compact enum encode: the zigzag-varint of an enum value the
 %% generator knows is computed at emission and emitted as a byte
 %% literal, not recomputed per call. zigzag(1) = 2, zigzag(-2) = 3.
-%% (The pins match erl_prettypr's concrete layout.)
+%% (The pins match erl_pp's concrete layout.)
 
 compact_enum_literals(Config) ->
     Path = write_snippet(
@@ -1739,7 +1739,10 @@ utf8_doc_and_const(Config) ->
     %% (the direct codec functions are internal, the facade module-level)
     #{source := Src, hrl := Hrl} = hd(thrift_generator_emitter:sources(Model)),
     ?assertMatch({_, _}, binary:match(Hrl, <<"% Значение в JSON"/utf8>>)),
-    ?assertMatch({_, _}, binary:match(Src, <<"demo_greeting() -> <<\"привет\">>."/utf8>>)),
+    ?assertMatch(
+        {match, _},
+        re:run(Src, <<"demo_greeting\\(\\) ->\\s+<<\"привет\">>\\."/utf8>>, [unicode])
+    ),
     ok.
 
 %% A file that is not valid UTF-8 is a clean error, not a cryptic

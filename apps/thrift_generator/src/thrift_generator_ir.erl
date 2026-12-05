@@ -321,7 +321,7 @@ section_label(#tg_typedef{name = Name}) ->
 %% Erlang type mapping (specs and callbacks)
 %%--------------------------------------------------------------------
 
--spec erlang_type(resolved_thrift_type(), #ectx{}) -> erl_syntax:syntaxTree().
+-spec erlang_type(resolved_thrift_type(), #ectx{}) -> thrift_generator_codec_ast:ast().
 erlang_type({base, B, _}, _) ->
     thrift_generator_emitter_syntax:base_erlang_type(B);
 erlang_type({list, T, _}, Ctx) ->
@@ -370,7 +370,7 @@ erlang_type({resolved_ref, ModKey, Local, Ann}, Ctx) ->
             end
     end.
 
--spec list_type(resolved_thrift_type(), #ectx{}) -> erl_syntax:syntaxTree().
+-spec list_type(resolved_thrift_type(), #ectx{}) -> thrift_generator_codec_ast:ast().
 list_type(T, Ctx) ->
     {type, erl_anno:new(0), list, [erlang_type(T, Ctx)]}.
 
@@ -379,7 +379,7 @@ list_type(T, Ctx) ->
 %% too; native-mode structs declare no alias, unresolved refs stay
 %% term().
 
--spec local_ref_type(binary(), #ectx{}) -> erl_syntax:syntaxTree().
+-spec local_ref_type(binary(), #ectx{}) -> thrift_generator_codec_ast:ast().
 local_ref_type(Local, Ctx) ->
     Module = maps:get(Ctx#ectx.current, Ctx#ectx.modules),
     case def_alias(Module, Local) of
@@ -389,7 +389,7 @@ local_ref_type(Local, Ctx) ->
             thrift_generator_emitter_syntax:raw_type(term)
     end.
 
--spec qualified_ref_type(module_key(), binary(), #ectx{}) -> erl_syntax:syntaxTree().
+-spec qualified_ref_type(module_key(), binary(), #ectx{}) -> thrift_generator_codec_ast:ast().
 qualified_ref_type(ModKey, Local, Ctx) ->
     Module = maps:get(ModKey, Ctx#ectx.modules, undefined),
     case def_alias(Module, Local) of

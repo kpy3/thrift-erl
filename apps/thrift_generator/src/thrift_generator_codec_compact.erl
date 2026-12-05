@@ -54,10 +54,8 @@ into the same module); enum members are inlined as case clauses at
 every use site. The varint/zigzag/header machinery is shared per module
 and emitted only when something actually calls it.
 
-Forms are built as raw `erl_parse` trees — patterns, binary segment
-options and guards have no convenient `erl_syntax` constructors — so
-`erl_pp` renders them; doc and spec attributes stay syntax trees like
-everywhere else in the emitter.
+Forms are raw `erl_parse` trees like everywhere else in the generator;
+`thrift_generator_emitter_syntax:format/1` renders them.
 """.
 
 -export([module_forms/1]).
@@ -131,7 +129,7 @@ everywhere else in the emitter.
     spec_form/3
 ]).
 
--define(ANNO, erl_anno:new(0)).
+-include("thrift_generator_form.hrl").
 
 %% The wire descriptor vocabulary of `thrift_generator_ir:type_desc/2`
 %% — the same shape the runtime codecs consume.
@@ -141,7 +139,7 @@ everywhere else in the emitter.
 %% A raw `erl_parse' tree (stdlib exports no type for them); the doc and
 %% spec attributes and the returned form list stay syntax trees.
 
--type ast() :: tuple().
+-type ast() :: thrift_generator_codec_ast:ast().
 
 %% Module-level helper names and what each statically calls; the
 %% usage-based emission closes over these edges so scalar-only modules
@@ -171,7 +169,7 @@ everywhere else in the emitter.
 Every compact wire-codec form of the module: per-struct encode/decode
 functions, container and varint helpers, `compact_codec/1`.
 """.
--spec module_forms(#tg_codec_plan{}) -> erl_syntax:forms().
+-spec module_forms(#tg_codec_plan{}) -> thrift_generator_emitter_syntax:items().
 module_forms(Plan) ->
     %% The synthetic RPC codecs go last: the hooks in service_info reach
     %% them directly, and keeping the declared structs' code layout
@@ -204,7 +202,7 @@ module_forms(Plan) ->
         ServiceBlocks.
 
 -spec struct_blocks([#tg_codec_struct{}], #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 struct_blocks(Entries, Plan, Enums) ->
     lists:append([
         [
@@ -231,7 +229,7 @@ dec_name(T, Enums) ->
 %%--------------------------------------------------------------------
 
 -spec struct_forms(#tg_codec_struct{}, #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 struct_forms(CS, Plan, Enums) ->
     S = CS#tg_codec_struct.struct,
     {Encode, Decode} = thrift_generator_codec_plan:codec_pair(compact, S#tg_struct.name, Plan),
@@ -245,7 +243,7 @@ struct_forms(CS, Plan, Enums) ->
 %% encode_fields_k.
 
 -spec encode_forms(#tg_struct{}, atom(), [wire_type()], #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 encode_forms(S, Encode, FieldTypes, Plan, Enums) ->
     Chain = atom_concat(Encode, <<"_fields">>),
     %% The checks hand off to the FIRST chain function with the initial
@@ -276,7 +274,7 @@ encode_forms(S, Encode, FieldTypes, Plan, Enums) ->
 -spec chain_forms(
     atom(), [{#tg_field{}, wire_type()}], #tg_codec_plan{}, thrift_generator_codec_common:registry(), pos_integer()
 ) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 chain_forms(Chain, [], _Plan, _Enums, _N) ->
     %% Zero fields: the chain name itself is the terminator.
     [
@@ -296,7 +294,7 @@ chain_forms(Chain, Fields, Plan, Enums, 1) when Fields =/= [] ->
 -spec chain_fns(
     atom(), [{#tg_field{}, wire_type()}], #tg_codec_plan{}, thrift_generator_codec_common:registry(), pos_integer()
 ) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 chain_fns(Chain, FieldTypes, Plan, Enums, N) ->
     chain_fns(Chain, FieldTypes, Plan, Enums, N, 0).
 
@@ -337,7 +335,7 @@ next_calls({next, Name}, Id) ->
     thrift_generator_codec_common:registry(),
     non_neg_integer() | unknown
 ) ->
-    erl_syntax:forms().
+    erl_parse:abstract_form().
 chain_fn(Chain, N, F, {base, bool}, NextStep, _Plan, _Enums, StaticLast) ->
     bool_chain_fn(Chain, N, F, NextStep, StaticLast);
 chain_fn(Chain, N, F, {base, uuid}, NextStep, _Plan, _Enums, _StaticLast) ->
@@ -376,7 +374,7 @@ chain_fn(Chain, N, F, T, NextStep, Plan, Enums, StaticLast) ->
 -spec chain_fn_uuid(
     atom(), pos_integer(), #tg_field{}, {next, atom()} | stop
 ) ->
-    erl_syntax:forms().
+    erl_parse:abstract_form().
 chain_fn_uuid(Chain, N, F, NextStep) ->
     {_Present, Absent} = next_calls(NextStep, F#tg_field.id),
     %% A last-link uuid reads neither the value nor the delta base: the
@@ -404,7 +402,7 @@ chain_fn_uuid(Chain, N, F, NextStep) ->
 -spec bool_chain_fn(
     atom(), pos_integer(), #tg_field{}, {next, atom()} | stop, non_neg_integer() | unknown
 ) ->
-    erl_syntax:forms().
+    erl_parse:abstract_form().
 bool_chain_fn(Chain, N, F, NextStep, StaticLast) ->
     {Present, Absent} = next_calls(NextStep, F#tg_field.id),
     LastPattern = last_pattern(NextStep, StaticLast),
@@ -424,7 +422,7 @@ bool_chain_fn(Chain, N, F, NextStep, StaticLast) ->
 %% One chain link's function form, shared by the base/bool/uuid/generic
 %% variants (identical by construction, so elvis sees it once).
 
--spec chain_form(atom(), pos_integer(), ast(), ast()) -> erl_syntax:forms().
+-spec chain_form(atom(), pos_integer(), ast(), ast()) -> erl_parse:abstract_form().
 chain_form(Chain, N, LastPattern, Body) ->
     {function, ?ANNO, chain_fn_name(Chain, N), 2, [clause([v("Value"), LastPattern], none, [Body])]}.
 
@@ -455,7 +453,7 @@ nibble_next(Next, Id, Nibble, StaticLast) ->
 -spec base_chain_fn(
     atom(), pos_integer(), #tg_field{}, wire_type(), {next, atom()} | stop, non_neg_integer() | unknown
 ) ->
-    erl_syntax:forms().
+    erl_parse:abstract_form().
 base_chain_fn(Chain, N, F, {base, B} = T, NextStep, StaticLast) ->
     Header = enc_header_call(F#tg_field.id, nibble(T), StaticLast),
     LastPattern = last_pattern(NextStep, StaticLast),
@@ -514,7 +512,7 @@ chain_fn_name(Chain, N) ->
 %%--------------------------------------------------------------------
 
 -spec decode_forms(#tg_struct{}, atom(), [wire_type()], #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 decode_forms(S, Decode, FieldTypes, Plan, Enums) ->
     Fields = S#tg_struct.fields,
     FieldsLoop = atom_concat(Decode, <<"_fields">>),
@@ -921,7 +919,8 @@ decode_base_expr(B, Bin, Suffix) ->
 %% Container helpers
 %%--------------------------------------------------------------------
 
--spec container_forms(wire_type(), #tg_codec_plan{}, thrift_generator_codec_common:registry()) -> erl_syntax:forms().
+-spec container_forms(wire_type(), #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
+    thrift_generator_emitter_syntax:items().
 container_forms({Kind, _} = T, Plan, Enums) when Kind =:= list; Kind =:= set ->
     %% The container header carries the ELEMENT type nibble; the
     %% container's own nibble only appears in the field header. List
@@ -1222,7 +1221,7 @@ decode_elem_expr(T, Bin, _Plan, Enums, _Suffix) ->
 %% one per arity). Each mirrors the generic engine's function of the
 %% same shape clause for clause.
 
--spec helper_forms(atom()) -> erl_syntax:forms().
+-spec helper_forms(atom()) -> thrift_generator_emitter_syntax:items().
 helper_forms(enc_header) ->
     [
         {function, ?ANNO, enc_header, 3, [

@@ -44,7 +44,7 @@ runtime are their only callers.
     codec_index_forms/2
 ]).
 
--export_type([wire_type/0, enum_desc/0, registry/0]).
+-export_type([wire_type/0, enum_desc/0, registry/0, items/0]).
 
 -include("thrift_generator_model.hrl").
 
@@ -64,10 +64,12 @@ runtime are their only callers.
     atom_concat/2
 ]).
 
--define(ANNO, erl_anno:new(0)).
+-include("thrift_generator_form.hrl").
 
 -type enum_desc() :: [{integer(), atom()}].
 -type registry() :: #{enum_desc() => pos_integer()}.
+-type items() :: thrift_generator_emitter_syntax:items().
+
 -type wire_type() ::
     {base, atom()}
     | {enum, enum_desc()}
@@ -215,7 +217,7 @@ elem_type({list, T}) -> T;
 elem_type({set, T}) -> T.
 
 -doc "Returns local helper calls and their transitive dependencies found in forms.".
--spec used_helpers(erl_syntax:forms(), #{atom() => [atom()]}) -> [atom()].
+-spec used_helpers(items(), #{atom() => [atom()]}) -> [atom()].
 used_helpers(Forms, Dependencies) ->
     closure(lists:usort(collect_calls(Forms)), Dependencies, #{}).
 
@@ -265,7 +267,7 @@ export_entries(Protocol, Plan) ->
         ]).
 
 -doc "Builds the public codec index of one protocol.".
--spec codec_index_forms(wire | compact | json, #tg_codec_plan{}) -> erl_syntax:forms().
+-spec codec_index_forms(wire | compact | json, #tg_codec_plan{}) -> items().
 codec_index_forms(Protocol, Plan) ->
     Names = maps:get(Protocol, Plan#tg_codec_plan.codec_names),
     Clauses =

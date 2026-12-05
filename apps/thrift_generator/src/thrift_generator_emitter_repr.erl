@@ -39,6 +39,8 @@ native-mode structs stay on the descriptor engine (`repr_index' answers
 
 -export([source_forms/2]).
 
+-export_type([items/0]).
+
 -include("thrift_generator_model.hrl").
 
 -import(thrift_generator_codec_ast, [
@@ -56,9 +58,11 @@ native-mode structs stay on the descriptor engine (`repr_index' answers
     literal/1
 ]).
 
--define(ANNO, erl_anno:new(0)).
+-include("thrift_generator_form.hrl").
 
 -type ast() :: thrift_generator_codec_ast:ast().
+-type item() :: thrift_generator_emitter_syntax:item().
+-type items() :: thrift_generator_emitter_syntax:items().
 
 %%--------------------------------------------------------------------
 %% Module source
@@ -71,7 +75,7 @@ native-mode structs stay on the descriptor engine (`repr_index' answers
 %% structs emit no repr module at all. The runtime calls the per-struct
 %% converters by cached name, so they are exported alongside the index.
 
--spec source_forms(#tg_module{}, #ectx{}) -> [{module(), erl_syntax:forms(), undefined}].
+-spec source_forms(#tg_module{}, #ectx{}) -> [{module(), items(), undefined}].
 source_forms(Mod, Ctx) ->
     Structs = [S || S <- Mod#tg_module.structs, convertible(S)],
     case Structs of
@@ -130,7 +134,7 @@ from_wire_name(S) ->
 prefixed_name(Prefix, S) ->
     binary_to_atom(<<Prefix/binary, (thrift_generator_names:snake(S#tg_struct.name))/binary>>, utf8).
 
--spec index_forms([#tg_struct{}]) -> [erl_syntax:forms()].
+-spec index_forms([#tg_struct{}]) -> [item()].
 index_forms(Structs) ->
     Clauses =
         [
@@ -163,7 +167,7 @@ index_forms(Structs) ->
 %% repr_to_wire_<struct>/1
 %%--------------------------------------------------------------------
 
--spec to_wire_forms(#tg_struct{}, #ectx{}) -> [erl_syntax:forms()].
+-spec to_wire_forms(#tg_struct{}, #ectx{}) -> [item()].
 to_wire_forms(S, Ctx) ->
     Fields = S#tg_struct.fields,
     Tag = tag(S, Ctx),
@@ -196,7 +200,7 @@ to_wire_forms(S, Ctx) ->
 %% repr_from_wire_<struct>/2
 %%--------------------------------------------------------------------
 
--spec from_wire_forms(#tg_struct{}, #tg_module{}, #ectx{}) -> [erl_syntax:forms()].
+-spec from_wire_forms(#tg_struct{}, #tg_module{}, #ectx{}) -> [item()].
 from_wire_forms(S, Mod, Ctx) ->
     Fields = S#tg_struct.fields,
     Tag = tag(S, Ctx),
@@ -356,7 +360,7 @@ value_var(I) ->
 %% inside a container would otherwise shadow the outer comprehension's
 %% variable, and generated modules compile with warnings_as_errors.
 
--spec to_wire_expr(ast(), ast()) -> ast().
+-spec to_wire_expr(thrift_generator_codec_common:wire_type(), ast()) -> ast().
 to_wire_expr(Type, Value) ->
     to_wire_expr(Type, Value, 0).
 
@@ -383,11 +387,11 @@ to_wire_expr({map, KeyType, ValType}, Value, Depth) ->
 to_wire_expr(_Type, Value, _Depth) ->
     Value.
 
--spec from_wire_expr(ast(), ast(), ast()) -> ast().
+-spec from_wire_expr(thrift_generator_codec_common:wire_type(), ast(), ast()) -> ast().
 from_wire_expr(Type, Value, Repr) ->
     from_wire_expr(Type, Value, Repr, 0).
 
--spec from_wire_expr(ast(), ast(), ast(), non_neg_integer()) -> ast().
+-spec from_wire_expr(thrift_generator_codec_common:wire_type(), ast(), ast(), non_neg_integer()) -> ast().
 from_wire_expr({struct, {ref, Module, Name}}, Value, Repr, _Depth) ->
     remote(thrift_runtime_record, from_wire, [literal({struct, {ref, Module, Name}}), Value, Repr]);
 from_wire_expr({list, Elem}, Value, Repr, Depth) ->
@@ -431,7 +435,7 @@ elem_var(Depth) ->
 %% Naming (mirrors thrift_generator_emitter's rules)
 %%--------------------------------------------------------------------
 
--spec field_type(#tg_field{}, #ectx{}) -> ast().
+-spec field_type(#tg_field{}, #ectx{}) -> thrift_generator_codec_common:wire_type().
 field_type(Field, Ctx) ->
     thrift_generator_ir:type_desc(Field#tg_field.type, Ctx).
 

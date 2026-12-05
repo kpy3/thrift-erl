@@ -15,16 +15,15 @@
 -module(thrift_generator_codec_ast).
 
 -moduledoc """
-Raw `erl_parse` vocabulary shared by the specialized wire-codec emitters
-(`thrift_generator_codec` for the binary protocol and its compact/JSON
-siblings).
+The raw `erl_parse` vocabulary every emitter builds its forms with:
+variables, literals, calls, clauses, case and match expressions, maps,
+binary segments, list comprehensions, spec type nodes, plus the
+shared clause shapes of the wire-codec loops.
 
-Patterns, binary segment options, guards and comprehension qualifiers
-have no convenient `erl_syntax` constructors, so the codec emitters
-build raw trees and let `erl_pp` render them; doc and spec attributes
-stay syntax trees like everywhere else in the emitter. Everything here
-is protocol-agnostic — the binary- and compact-specific shapes (fixed
-width headers, length prefixes) stay in their emitters.
+The forms go to `thrift_generator_emitter_syntax:format/1`, the single
+renderer. Everything here is protocol-agnostic — the binary- and
+compact-specific shapes (fixed width headers, length prefixes) stay in
+their emitters.
 """.
 
 -export([
@@ -50,6 +49,11 @@ width headers, length prefixes) stay in their emitters.
     other_clause/1,
     'case'/2,
     lc/2,
+    match/2,
+    map/1,
+    map_update/2,
+    map_field_assoc/2,
+    map_field_exact/2,
     map_exact/2,
     map_empty/0,
     map_put/3,
@@ -93,14 +97,18 @@ width headers, length prefixes) stay in their emitters.
     spec_form/3
 ]).
 
--define(ANNO, erl_anno:new(0)).
+-include("thrift_generator_form.hrl").
 
 -include("thrift_generator_model.hrl").
 
-%% A raw `erl_parse' tree (stdlib exports no type for them); the doc and
-%% spec attributes and the returned form list stay syntax trees.
+%% A raw `erl_parse` node: an expression, a pattern, a clause, a type
+%% node or a whole form.
 
--type ast() :: tuple().
+-type ast() ::
+    erl_parse:abstract_expr()
+    | erl_parse:abstract_type()
+    | erl_parse:abstract_clause()
+    | erl_parse:abstract_form().
 
 -export_type([ast/0]).
 
@@ -156,7 +164,7 @@ list_lit(Elements) ->
 %% test list); the modern abstract format wants `[]` for no guard and a
 %% list of sequences otherwise, so both shapes are translated here.
 
--spec clause([ast()], none | [ast()], [ast()]) -> ast().
+-spec clause([ast()], none | [ast()], [ast()]) -> erl_parse:abstract_clause().
 clause(Patterns, Guard, Body) ->
     {clause, ?ANNO, Patterns, guard_sequence(Guard), Body}.
 
@@ -230,7 +238,29 @@ map_empty() ->
 
 -spec map_put(ast(), ast(), ast()) -> ast().
 map_put(Base, K, V) ->
-    {map, ?ANNO, Base, [{map_field_assoc, ?ANNO, K, V}]}.
+    map_update(Base, [map_field_assoc(K, V)]).
+
+%% A literal map expression and an update of `Base` by several fields.
+
+-spec map([ast()]) -> ast().
+map(Fields) ->
+    {map, ?ANNO, Fields}.
+
+-spec map_update(ast(), [ast()]) -> ast().
+map_update(Base, Fields) ->
+    {map, ?ANNO, Base, Fields}.
+
+-spec map_field_assoc(ast(), ast()) -> ast().
+map_field_assoc(K, V) ->
+    {map_field_assoc, ?ANNO, K, V}.
+
+-spec map_field_exact(ast(), ast()) -> ast().
+map_field_exact(K, V) ->
+    {map_field_exact, ?ANNO, K, V}.
+
+-spec match(ast(), ast()) -> ast().
+match(Pattern, Expr) ->
+    {match, ?ANNO, Pattern, Expr}.
 
 -spec bin_seg(ast(), ast() | default, [atom()] | default) -> ast().
 bin_seg(Expr, Size, Types) ->
@@ -390,8 +420,7 @@ missing_names(Bits, Seen) ->
         {op, ?ANNO, '=:=', {op, ?ANNO, 'band', Seen, v("B")}, i(0)}
     ]).
 
-%% Comprehension filters are bare expressions in the abstract format —
-%% the `{filter, _}' wrapper exists only in erl_syntax trees.
+%% Comprehension filters are bare expressions in the abstract format.
 
 -spec key_filter(ast(), ast(), boolean()) -> ast().
 key_filter(N, Map, true) ->

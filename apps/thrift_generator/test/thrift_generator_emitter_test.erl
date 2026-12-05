@@ -252,11 +252,11 @@ client_start_unlinked_test() ->
     ?assertMatch({match, _}, re:run(ClientSrc, <<"-export\\(\\[[^\\]]*start/1,[^\\]]*start_link/1">>)),
     ?assertMatch(
         {match, _},
-        re:run(ClientSrc, <<"start\\(Opts\\) ->\\n    thrift_runtime_client:start\\(Opts#\\{service =>\\n">>)
+        re:run(ClientSrc, <<"start\\(Opts\\) ->\\s+thrift_runtime_client:start\\(Opts#\\{service =>">>)
     ),
     ?assertMatch(
         nomatch,
-        re:run(ClientSrc, <<"start\\(Opts\\) ->\\n    thrift_runtime_client:start_link">>)
+        re:run(ClientSrc, <<"start\\(Opts\\) ->\\s+thrift_runtime_client:start_link">>)
     ),
     ok.
 
@@ -268,7 +268,7 @@ source_is_readable_text_test() ->
     ClientSrc = entry_source(t_svc_client, Sources),
     ?assertMatch(
         {match, _},
-        re:run(ClientSrc, <<"area\\(Client, P1, P2\\) -> area\\(Client, P1, P2, 5000\\).">>)
+        re:run(ClientSrc, <<"area\\(Client, P1, P2\\) ->\\s+area\\(Client, P1, P2, 5000\\)\\.">>)
     ),
     TypesSrc = entry_source(t_types, Sources),
     ?assertMatch(
@@ -936,7 +936,7 @@ namespace_set_default_test() ->
     ?assertEqual([1, 2], Ords),
 
     %% the hrl and the inline record wrap the record default in the
-    %% impl constructor (the hrl also names the impl type); erl_prettypr
+    %% impl constructor (the hrl also names the impl type); erl_pp
     %% folds long record fields across lines, so match on
     %% whitespace-normalised text
     Sources = thrift_generator_emitter:sources(Model),
