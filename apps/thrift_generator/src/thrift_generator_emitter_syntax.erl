@@ -67,9 +67,14 @@ expression-level constructors live in `thrift_generator_codec_ast`.
 
 -include("thrift_generator_form.hrl").
 
-%% erl_pp's defaults print UTF-8 text as itself in literals
-%% (epp:default_encoding() is utf8); only the line budget is set.
--define(PRINT, [{linewidth, 120}]).
+%% The line budget of everything the renderer emits, the same as the
+%% erlfmt print width of the code around it: erl_pp lays the forms out
+%% at this width (its defaults print UTF-8 text as itself in literals —
+%% epp:default_encoding() is utf8), and the hand-wrapped `-doc'/
+%% `-moduledoc' strings wrap to the same column.
+
+-define(LINE_WIDTH, 120).
+-define(PRINT, [{linewidth, ?LINE_WIDTH}]).
 
 -type ast() :: thrift_generator_codec_ast:ast().
 
@@ -352,11 +357,6 @@ doc_false_form() ->
 %%--------------------------------------------------------------------
 %% Rendering
 %%--------------------------------------------------------------------
-
-%% The line budget of a wrapped `-doc'/`-moduledoc' attribute string;
-%% the forms themselves are laid out by erl_pp at ?PRINT's width.
-
--define(LINE_WIDTH, 80).
 
 %% Single-line source of an expression, e.g. an hrl macro value: a huge
 %% linewidth keeps erl_pp from wrapping, so a `-define' stays on one
