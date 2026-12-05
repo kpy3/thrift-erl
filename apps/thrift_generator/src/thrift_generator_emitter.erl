@@ -52,6 +52,45 @@ descriptor terms, which keeps the emitter declarative.
 -include("thrift_generator.hrl").
 -include("thrift_generator_model.hrl").
 
+-import(thrift_generator_codec_ast, [
+    at/1,
+    base_erlang_type/1,
+    call_local/2,
+    'case'/2,
+    clause/3,
+    error_term_type/1,
+    fun_type/2,
+    list_lit/1,
+    literal/1,
+    map/1,
+    map_field_assoc/2,
+    map_field_exact/2,
+    map_update/2,
+    match/2,
+    ok_error_type/3,
+    raw_type/1,
+    remote/3,
+    remote_type/2,
+    term_type/0,
+    tuple_t/1,
+    user_type/1,
+    v/1
+]).
+-import(thrift_generator_emitter_syntax, [
+    banner_comment/1,
+    code_forms/1,
+    doc_false_form/0,
+    doc_form/2,
+    export_type_form/1,
+    exports_forms/1,
+    expr/1,
+    fn_clause/2,
+    fn_form/2,
+    format/1,
+    header/2,
+    section_form/1
+]).
+
 -type compiled() ::
     {ok, module(), binary()}
     | {error, {module(), [tuple()]}}.
@@ -79,11 +118,11 @@ sources(Model) ->
     [
         #{
             module => Name,
-            source => thrift_generator_emitter_syntax:format(Forms),
+            source => format(Forms),
             hrl =>
                 case HrlForms of
                     undefined -> undefined;
-                    _ -> thrift_generator_emitter_syntax:format(HrlForms)
+                    _ -> format(HrlForms)
                 end
         }
      || {Name, Forms, HrlForms} <- module_triplets(Model)
@@ -144,7 +183,7 @@ types_forms(Mod, Ctx) ->
     TypesMod = thrift_generator_names:types_module_atom(Mod#tg_module.name),
     Plan = thrift_generator_codec_plan:build(Mod, Ctx),
     Exports =
-        thrift_generator_emitter_syntax:exports_forms([
+        exports_forms([
             {struct_info, 1},
             {enum_info, 1},
             {function_info, 2},
@@ -157,23 +196,23 @@ types_forms(Mod, Ctx) ->
             {convert, 3},
             {descriptor, 1}
         ]) ++
-            [thrift_generator_emitter_syntax:export_type_form(type_alias_entries(Mod))] ++
-            thrift_generator_emitter_syntax:exports_forms(
+            [export_type_form(type_alias_entries(Mod))] ++
+            exports_forms(
                 thrift_generator_codec_common:export_entries(wire, Plan)
             ) ++
-            thrift_generator_emitter_syntax:exports_forms(
+            exports_forms(
                 thrift_generator_codec:repr_encode_export_entries(Plan) ++
                     thrift_generator_codec:repr_index_entries(Mod)
             ) ++
-            thrift_generator_emitter_syntax:exports_forms(
+            exports_forms(
                 thrift_generator_codec_common:export_entries(compact, Plan)
             ) ++
-            thrift_generator_emitter_syntax:exports_forms(
+            exports_forms(
                 thrift_generator_codec_common:export_entries(json, Plan)
             ) ++
-            thrift_generator_emitter_syntax:exports_forms(enum_helper_entries(Mod)) ++
-            thrift_generator_emitter_syntax:exports_forms(const_entries(Mod)),
-    thrift_generator_emitter_syntax:header(TypesMod, Mod#tg_module.path) ++
+            exports_forms(enum_helper_entries(Mod)) ++
+            exports_forms(const_entries(Mod)),
+    header(TypesMod, Mod#tg_module.path) ++
         Exports ++
         struct_type_forms(Mod, Ctx) ++
         struct_info_forms(Mod, Ctx) ++
@@ -215,7 +254,7 @@ type_alias_entries(Mod) ->
 -spec struct_type_forms(#tg_module{}, #ectx{}) -> items().
 struct_type_forms(Mod, Ctx) ->
     lists:append([
-        [thrift_generator_emitter_syntax:section_form(thrift_generator_ir:section_label(S))] ++
+        [section_form(thrift_generator_ir:section_label(S))] ++
             struct_type_one(S, Mod#tg_module.prefix, Ctx)
      || S <- Mod#tg_module.structs
     ]).
@@ -290,7 +329,7 @@ field_type_pair(F, Ctx) ->
 -spec typedef_forms(#tg_module{}, #ectx{}) -> items().
 typedef_forms(Mod, Ctx) ->
     lists:append([
-        [thrift_generator_emitter_syntax:section_form(thrift_generator_ir:section_label(T))] ++ typedef_one(T, Ctx)
+        [section_form(thrift_generator_ir:section_label(T))] ++ typedef_one(T, Ctx)
      || T <- Mod#tg_module.typedefs
     ]).
 
@@ -330,7 +369,7 @@ typedef_one(T, Ctx) ->
 types_hrl_forms(Mod, Ctx) ->
     Guard = hrl_guard(Mod),
     [
-        thrift_generator_emitter_syntax:banner_comment(Mod#tg_module.path),
+        banner_comment(Mod#tg_module.path),
         %% Preprocessor directives have no abstract form (epp consumes
         %% them), so they ride as source text. Macro names are written
         %% as themselves: uppercase atoms would print quoted.
@@ -349,7 +388,7 @@ hrl_guard(Mod) ->
 -spec hrl_record_forms(#tg_module{}, #ectx{}) -> items().
 hrl_record_forms(Mod, Ctx) ->
     lists:append([
-        [thrift_generator_emitter_syntax:section_form(thrift_generator_ir:section_label(S))] ++
+        [section_form(thrift_generator_ir:section_label(S))] ++
             doc_comment_forms(S#tg_struct.doc) ++
             thrift_generator_emitter_record:record_form(S, Mod#tg_module.prefix, Ctx#ectx{qualify = true})
      || S <- Mod#tg_module.structs,
@@ -406,7 +445,7 @@ hrl_const_forms(Mod) ->
                 "-define(",
                 const_macro_name(Mod#tg_module.prefix, C#tg_const.name),
                 ", ",
-                thrift_generator_emitter_syntax:expr(thrift_generator_emitter_record:const_literal(C#tg_const.value)),
+                expr(thrift_generator_emitter_record:const_literal(C#tg_const.value)),
                 ")."
             ])
         ]
@@ -445,7 +484,7 @@ scalar_const(_Const) ->
 -spec schema_codec_forms(#tg_module{}, #ectx{}) -> items().
 schema_codec_forms(Mod, Ctx) ->
     Structs = Mod#tg_module.structs,
-    [thrift_generator_emitter_syntax:section_form("Schema codec facade")] ++
+    [section_form("Schema codec facade")] ++
         facade_encode_forms(Structs, Ctx) ++
         facade_decode_forms(Structs, Ctx) ++
         facade_convert_forms(Structs, Ctx) ++
@@ -480,8 +519,8 @@ facade_default_repr(S) ->
 -spec facade_default_type(#tg_struct{}) -> ast().
 facade_default_type(S) ->
     case thrift_generator_ir:native_mode(S) of
-        true -> thrift_generator_codec_ast:term_type();
-        false -> thrift_generator_codec_ast:user_type(thrift_generator_ir:type_alias(S#tg_struct.name))
+        true -> term_type();
+        false -> user_type(thrift_generator_ir:type_alias(S#tg_struct.name))
     end.
 
 %% A literal atom type node (`inner') for the overloaded facade specs.
@@ -492,14 +531,14 @@ facade_type_node(Anno, S) ->
 
 -spec is_map_guard(ast()) -> [ast()].
 is_map_guard(Var) ->
-    [thrift_generator_codec_ast:call_local(is_map, [Var])].
+    [call_local(is_map, [Var])].
 
 -spec unknown_type_error(string()) -> ast().
 unknown_type_error(Var) ->
-    thrift_generator_codec_ast:tuple_t([
-        thrift_generator_codec_ast:at(error),
-        thrift_generator_codec_ast:tuple_t([
-            thrift_generator_codec_ast:at(unknown_type), thrift_generator_codec_ast:v(Var)
+    tuple_t([
+        at(error),
+        tuple_t([
+            at(unknown_type), v(Var)
         ])
     ]).
 
@@ -507,14 +546,14 @@ unknown_type_error(Var) ->
 
 -spec bad_options_error() -> ast().
 bad_options_error() ->
-    thrift_generator_codec_ast:tuple_t([
-        thrift_generator_codec_ast:at(error),
-        thrift_generator_codec_ast:tuple_t([
-            thrift_generator_codec_ast:at(bad_option),
-            thrift_generator_codec_ast:tuple_t([
-                thrift_generator_codec_ast:at(options),
-                thrift_generator_codec_ast:v("Options"),
-                thrift_generator_codec_ast:list_lit([thrift_generator_codec_ast:at(map)])
+    tuple_t([
+        at(error),
+        tuple_t([
+            at(bad_option),
+            tuple_t([
+                at(options),
+                v("Options"),
+                list_lit([at(map)])
             ])
         ])
     ]).
@@ -522,19 +561,19 @@ bad_options_error() ->
 -spec facade_encode_forms([#tg_struct{}], #ectx{}) -> items().
 facade_encode_forms(Structs, Ctx) ->
     Anno = ?ANNO,
-    Result = thrift_generator_codec_ast:ok_error_type(
-        Anno, {type, Anno, binary, []}, thrift_generator_codec_ast:error_term_type(Anno)
+    Result = ok_error_type(
+        Anno, {type, Anno, binary, []}, error_term_type(Anno)
     ),
     Spec2 =
         {attribute, Anno, spec, {
             {encode, 2},
             [
-                thrift_generator_codec_ast:fun_type([facade_type_node(Anno, S), value_type(S)], Result)
+                fun_type([facade_type_node(Anno, S), value_type(S)], Result)
              || S <- Structs
             ] ++
                 [
-                    thrift_generator_codec_ast:fun_type(
-                        [{type, Anno, atom, []}, thrift_generator_codec_ast:raw_type(term)], Result
+                    fun_type(
+                        [{type, Anno, atom, []}, raw_type(term)], Result
                     )
                 ]
         }},
@@ -542,80 +581,80 @@ facade_encode_forms(Structs, Ctx) ->
         {attribute, Anno, spec, {
             {encode, 3},
             [
-                thrift_generator_codec_ast:fun_type(
-                    [facade_type_node(Anno, S), value_type(S), thrift_generator_codec_ast:raw_type(map)], Result
+                fun_type(
+                    [facade_type_node(Anno, S), value_type(S), raw_type(map)], Result
                 )
              || S <- Structs
             ] ++
                 [
-                    thrift_generator_codec_ast:fun_type(
+                    fun_type(
                         [
                             {type, Anno, atom, []},
-                            thrift_generator_codec_ast:raw_type(term),
-                            thrift_generator_codec_ast:raw_type(term)
+                            raw_type(term),
+                            raw_type(term)
                         ],
                         Result
                     )
                 ]
         }},
-    thrift_generator_emitter_syntax:doc_form(undefined, <<
+    doc_form(undefined, <<
         "Encodes `Value` of the struct selected by `Type` with the binary"
         " protocol; `encode/3` with default options."
     >>) ++
         [Spec2] ++
-        thrift_generator_emitter_syntax:fn_form(encode, [
-            thrift_generator_emitter_syntax:fn_clause(
-                [thrift_generator_codec_ast:v("Type"), thrift_generator_codec_ast:v("Value")],
-                thrift_generator_codec_ast:call_local(encode, [
-                    thrift_generator_codec_ast:v("Type"),
-                    thrift_generator_codec_ast:v("Value"),
-                    thrift_generator_codec_ast:literal(#{})
+        fn_form(encode, [
+            fn_clause(
+                [v("Type"), v("Value")],
+                call_local(encode, [
+                    v("Type"),
+                    v("Value"),
+                    literal(#{})
                 ])
             )
         ]) ++
-        thrift_generator_emitter_syntax:doc_form(undefined, <<
+        doc_form(undefined, <<
             "Encodes `Value` of the struct selected by `Type`. Options: `protocol`"
             " (default `binary`) and `strict` (default `false`); an unknown"
             " `Type` answers `{error, {unknown_type, Type}}`."
         >>) ++
         [Spec3] ++
-        thrift_generator_emitter_syntax:fn_form(
+        fn_form(
             encode,
             [
-                thrift_generator_codec_ast:clause(
+                clause(
                     [
-                        thrift_generator_codec_ast:literal(facade_type(S)),
-                        thrift_generator_codec_ast:v("Value"),
-                        thrift_generator_codec_ast:v("Options")
+                        literal(facade_type(S)),
+                        v("Value"),
+                        v("Options")
                     ],
-                    is_map_guard(thrift_generator_codec_ast:v("Options")),
+                    is_map_guard(v("Options")),
                     [
-                        thrift_generator_codec_ast:remote(thrift_runtime, encode, [
-                            thrift_generator_codec_ast:literal(struct_ref(S, Ctx)),
-                            thrift_generator_codec_ast:v("Value"),
-                            thrift_generator_codec_ast:v("Options")
+                        remote(thrift_runtime, encode, [
+                            literal(struct_ref(S, Ctx)),
+                            v("Value"),
+                            v("Options")
                         ])
                     ]
                 )
              || S <- Structs
             ] ++
                 [
-                    thrift_generator_codec_ast:clause(
+                    clause(
                         [
-                            thrift_generator_codec_ast:v("Type"),
-                            thrift_generator_codec_ast:v("_Value"),
-                            thrift_generator_codec_ast:v("Options")
+                            v("Type"),
+                            v("_Value"),
+                            v("Options")
                         ],
-                        is_map_guard(thrift_generator_codec_ast:v("Options")),
+                        is_map_guard(v("Options")),
                         [
                             unknown_type_error("Type")
                         ]
                     ),
-                    thrift_generator_emitter_syntax:fn_clause(
+                    fn_clause(
                         [
-                            thrift_generator_codec_ast:v("_Type"),
-                            thrift_generator_codec_ast:v("_Value"),
-                            thrift_generator_codec_ast:v("Options")
+                            v("_Type"),
+                            v("_Value"),
+                            v("Options")
                         ],
                         bad_options_error()
                     )
@@ -625,95 +664,95 @@ facade_encode_forms(Structs, Ctx) ->
 -spec facade_decode_forms([#tg_struct{}], #ectx{}) -> items().
 facade_decode_forms(Structs, Ctx) ->
     Anno = ?ANNO,
-    Err = thrift_generator_codec_ast:error_term_type(Anno),
-    Result = thrift_generator_codec_ast:ok_error_type(Anno, thrift_generator_codec_ast:term_type(), Err),
+    Err = error_term_type(Anno),
+    Result = ok_error_type(Anno, term_type(), Err),
     Binary = {type, Anno, binary, []},
     Spec2 =
         {attribute, Anno, spec, {
             {decode, 2},
             [
-                thrift_generator_codec_ast:fun_type(
+                fun_type(
                     [facade_type_node(Anno, S), Binary],
-                    thrift_generator_codec_ast:ok_error_type(Anno, facade_default_type(S), Err)
+                    ok_error_type(Anno, facade_default_type(S), Err)
                 )
              || S <- Structs
             ] ++
-                [thrift_generator_codec_ast:fun_type([{type, Anno, atom, []}, Binary], Result)]
+                [fun_type([{type, Anno, atom, []}, Binary], Result)]
         }},
     Spec3 =
         {attribute, Anno, spec,
             {
                 {decode, 3},
                 [
-                    thrift_generator_codec_ast:fun_type(
-                        [{type, Anno, atom, []}, Binary, thrift_generator_codec_ast:raw_type(map)], Result
+                    fun_type(
+                        [{type, Anno, atom, []}, Binary, raw_type(map)], Result
                     ),
-                    thrift_generator_codec_ast:fun_type(
-                        [{type, Anno, atom, []}, Binary, thrift_generator_codec_ast:raw_type(term)], Result
+                    fun_type(
+                        [{type, Anno, atom, []}, Binary, raw_type(term)], Result
                     )
                 ]
             }},
-    thrift_generator_emitter_syntax:doc_form(undefined, <<
+    doc_form(undefined, <<
         "Decodes the whole binary into the struct's default representation;"
         " `decode/3` with default options. Trailing bytes or truncation"
         " fail the decode."
     >>) ++
         [Spec2] ++
-        thrift_generator_emitter_syntax:fn_form(decode, [
-            thrift_generator_emitter_syntax:fn_clause(
-                [thrift_generator_codec_ast:v("Type"), thrift_generator_codec_ast:v("Binary")],
-                thrift_generator_codec_ast:call_local(decode, [
-                    thrift_generator_codec_ast:v("Type"),
-                    thrift_generator_codec_ast:v("Binary"),
-                    thrift_generator_codec_ast:literal(#{})
+        fn_form(decode, [
+            fn_clause(
+                [v("Type"), v("Binary")],
+                call_local(decode, [
+                    v("Type"),
+                    v("Binary"),
+                    literal(#{})
                 ])
             )
         ]) ++
-        thrift_generator_emitter_syntax:doc_form(undefined, <<
+        doc_form(undefined, <<
             "Decodes the whole binary into representation `repr` (default: the"
             " struct's schema-selected representation) with the given `protocol`"
             " (default `binary`). Trailing bytes or truncation fail the decode."
         >>) ++
         [Spec3] ++
-        thrift_generator_emitter_syntax:fn_form(
+        fn_form(
             decode,
             lists:append([
                 [
                     %% repr present: the caller's map passes through
                     %% unchanged, no merge and no copy
-                    thrift_generator_codec_ast:clause(
+                    clause(
                         [
-                            thrift_generator_codec_ast:literal(facade_type(S)),
-                            thrift_generator_codec_ast:v("Binary"),
-                            thrift_generator_codec_ast:match(
-                                thrift_generator_codec_ast:v("Options"),
-                                thrift_generator_codec_ast:map([
-                                    thrift_generator_codec_ast:map_field_exact(
-                                        thrift_generator_codec_ast:at(repr), thrift_generator_codec_ast:v("_")
+                            literal(facade_type(S)),
+                            v("Binary"),
+                            match(
+                                v("Options"),
+                                map([
+                                    map_field_exact(
+                                        at(repr), v("_")
                                     )
                                 ])
                             )
                         ],
                         none,
-                        [facade_decode_call(S, Ctx, thrift_generator_codec_ast:v("Options"))]
+                        [facade_decode_call(S, Ctx, v("Options"))]
                     ),
                     %% repr absent: the schema default goes in through a
                     %% literal update
-                    thrift_generator_codec_ast:clause(
+                    clause(
                         [
-                            thrift_generator_codec_ast:literal(facade_type(S)),
-                            thrift_generator_codec_ast:v("Binary"),
-                            thrift_generator_codec_ast:v("Options")
+                            literal(facade_type(S)),
+                            v("Binary"),
+                            v("Options")
                         ],
-                        is_map_guard(thrift_generator_codec_ast:v("Options")),
+                        is_map_guard(v("Options")),
                         [
                             facade_decode_call(
                                 S,
                                 Ctx,
-                                thrift_generator_codec_ast:map_update(thrift_generator_codec_ast:v("Options"), [
-                                    thrift_generator_codec_ast:map_field_assoc(
-                                        thrift_generator_codec_ast:at(repr),
-                                        thrift_generator_codec_ast:literal(facade_default_repr(S))
+                                map_update(v("Options"), [
+                                    map_field_assoc(
+                                        at(repr),
+                                        literal(facade_default_repr(S))
                                     )
                                 ])
                             )
@@ -723,22 +762,22 @@ facade_decode_forms(Structs, Ctx) ->
              || S <- Structs
             ]) ++
                 [
-                    thrift_generator_codec_ast:clause(
+                    clause(
                         [
-                            thrift_generator_codec_ast:v("Type"),
-                            thrift_generator_codec_ast:v("_Binary"),
-                            thrift_generator_codec_ast:v("Options")
+                            v("Type"),
+                            v("_Binary"),
+                            v("Options")
                         ],
-                        is_map_guard(thrift_generator_codec_ast:v("Options")),
+                        is_map_guard(v("Options")),
                         [
                             unknown_type_error("Type")
                         ]
                     ),
-                    thrift_generator_emitter_syntax:fn_clause(
+                    fn_clause(
                         [
-                            thrift_generator_codec_ast:v("_Type"),
-                            thrift_generator_codec_ast:v("_Binary"),
-                            thrift_generator_codec_ast:v("Options")
+                            v("_Type"),
+                            v("_Binary"),
+                            v("Options")
                         ],
                         bad_options_error()
                     )
@@ -751,59 +790,59 @@ facade_decode_forms(Structs, Ctx) ->
 
 -spec facade_decode_call(#tg_struct{}, #ectx{}, ast()) -> ast().
 facade_decode_call(S, Ctx, Options) ->
-    thrift_generator_codec_ast:remote(thrift_runtime, decode, [
-        thrift_generator_codec_ast:literal(struct_ref(S, Ctx)), thrift_generator_codec_ast:v("Binary"), Options
+    remote(thrift_runtime, decode, [
+        literal(struct_ref(S, Ctx)), v("Binary"), Options
     ]).
 
 -spec facade_convert_forms([#tg_struct{}], #ectx{}) -> items().
 facade_convert_forms(Structs, Ctx) ->
     Anno = ?ANNO,
-    Err = thrift_generator_codec_ast:error_term_type(Anno),
-    Result = thrift_generator_codec_ast:ok_error_type(Anno, thrift_generator_codec_ast:term_type(), Err),
+    Err = error_term_type(Anno),
+    Result = ok_error_type(Anno, term_type(), Err),
     Spec =
         {attribute, Anno, spec,
             {
                 {convert, 3},
                 [
-                    thrift_generator_codec_ast:fun_type(
+                    fun_type(
                         [
                             {type, Anno, atom, []},
-                            thrift_generator_codec_ast:raw_type(term),
-                            thrift_generator_codec_ast:remote_type(thrift_runtime, repr)
+                            raw_type(term),
+                            remote_type(thrift_runtime, repr)
                         ],
                         Result
                     )
                 ]
             }},
-    thrift_generator_emitter_syntax:doc_form(undefined, <<
+    doc_form(undefined, <<
         "Reshapes a typed value (record, struct-map or native record, nested"
         " structures included) of the struct selected by `Type` into `Repr`,"
         " without touching bytes."
     >>) ++
         [Spec] ++
-        thrift_generator_emitter_syntax:fn_form(
+        fn_form(
             convert,
             [
-                thrift_generator_emitter_syntax:fn_clause(
+                fn_clause(
                     [
-                        thrift_generator_codec_ast:literal(facade_type(S)),
-                        thrift_generator_codec_ast:v("Value"),
-                        thrift_generator_codec_ast:v("Repr")
+                        literal(facade_type(S)),
+                        v("Value"),
+                        v("Repr")
                     ],
-                    thrift_generator_codec_ast:remote(thrift_runtime, convert, [
-                        thrift_generator_codec_ast:literal(struct_ref(S, Ctx)),
-                        thrift_generator_codec_ast:v("Value"),
-                        thrift_generator_codec_ast:v("Repr")
+                    remote(thrift_runtime, convert, [
+                        literal(struct_ref(S, Ctx)),
+                        v("Value"),
+                        v("Repr")
                     ])
                 )
              || S <- Structs
             ] ++
                 [
-                    thrift_generator_emitter_syntax:fn_clause(
+                    fn_clause(
                         [
-                            thrift_generator_codec_ast:v("Type"),
-                            thrift_generator_codec_ast:v("_Value"),
-                            thrift_generator_codec_ast:v("_Repr")
+                            v("Type"),
+                            v("_Value"),
+                            v("_Repr")
                         ],
                         unknown_type_error("Type")
                     )
@@ -824,7 +863,7 @@ facade_descriptor_forms(Structs, Ctx) ->
         {type, Anno, union, [
             {type, Anno, tuple, [
                 {atom, Anno, ok},
-                thrift_generator_codec_ast:remote_type(thrift_runtime_protocol, type_desc)
+                remote_type(thrift_runtime_protocol, type_desc)
             ]},
             UnknownType
         ]},
@@ -832,27 +871,27 @@ facade_descriptor_forms(Structs, Ctx) ->
         {attribute, Anno, spec,
             {
                 {descriptor, 1},
-                [thrift_generator_codec_ast:fun_type([{type, Anno, atom, []}], Result)]
+                [fun_type([{type, Anno, atom, []}], Result)]
             }},
-    thrift_generator_emitter_syntax:doc_form(undefined, <<
+    doc_form(undefined, <<
         "Returns the named-ref descriptor `thrift_runtime` consumes for `Type`,"
         " or `{error, {unknown_type, Type}}`."
     >>) ++
         [Spec] ++
-        thrift_generator_emitter_syntax:fn_form(
+        fn_form(
             descriptor,
             [
-                thrift_generator_emitter_syntax:fn_clause(
-                    [thrift_generator_codec_ast:literal(facade_type(S))],
-                    thrift_generator_codec_ast:tuple_t([
-                        thrift_generator_codec_ast:at(ok), thrift_generator_codec_ast:literal(struct_ref(S, Ctx))
+                fn_clause(
+                    [literal(facade_type(S))],
+                    tuple_t([
+                        at(ok), literal(struct_ref(S, Ctx))
                     ])
                 )
              || S <- Structs
             ] ++
                 [
-                    thrift_generator_emitter_syntax:fn_clause(
-                        [thrift_generator_codec_ast:v("Type")],
+                    fn_clause(
+                        [v("Type")],
                         unknown_type_error("Type")
                     )
                 ]
@@ -869,12 +908,12 @@ struct_ref(S, Ctx) ->
 
 -spec value_type(#tg_struct{}) -> ast().
 value_type(S) ->
-    Alias = thrift_generator_codec_ast:user_type(thrift_generator_ir:type_alias(S#tg_struct.name)),
+    Alias = user_type(thrift_generator_ir:type_alias(S#tg_struct.name)),
     case thrift_generator_ir:mode(S) of
         record ->
-            {type, ?ANNO, union, [Alias, thrift_generator_codec_ast:raw_type(map)]};
+            {type, ?ANNO, union, [Alias, raw_type(map)]};
         native ->
-            thrift_generator_codec_ast:raw_type(term);
+            raw_type(term);
         sum ->
             Alias;
         map ->
@@ -901,7 +940,7 @@ enum_helper_entries(Mod) ->
 -spec enum_helper_forms(#tg_module{}) -> items().
 enum_helper_forms(Mod) ->
     lists:append([
-        [thrift_generator_emitter_syntax:section_form(thrift_generator_ir:section_label(E))] ++
+        [section_form(thrift_generator_ir:section_label(E))] ++
             [
                 {attribute, ?ANNO, type, {thrift_generator_ir:type_alias(E#tg_enum.name), enum_type_node(E), []}}
             ] ++
@@ -918,18 +957,18 @@ enum_helper_one(E, Prefix) ->
     FromInt = binary_to_atom(<<Prefix/binary, "_from_int">>, utf8),
     %% The literal descriptor — the same list enum_info/1 returns — so
     %% the helpers do not even call themselves.
-    DescExpr = thrift_generator_codec_ast:literal(thrift_generator_ir:enum_desc(E)),
+    DescExpr = literal(thrift_generator_ir:enum_desc(E)),
     Anno = ?ANNO,
-    V = thrift_generator_codec_ast:v("Value"),
-    Int = thrift_generator_codec_ast:v("Int"),
-    Atom = thrift_generator_codec_ast:v("Atom"),
+    V = v("Value"),
+    Int = v("Int"),
+    Atom = v("Atom"),
     OkTuple = fun(Value) ->
-        thrift_generator_codec_ast:tuple_t([thrift_generator_codec_ast:at(ok), Value])
+        tuple_t([at(ok), Value])
     end,
     Keyfind = fun(Key, Pos) ->
-        thrift_generator_codec_ast:remote(lists, keyfind, [
+        remote(lists, keyfind, [
             Key,
-            thrift_generator_codec_ast:literal(Pos),
+            literal(Pos),
             DescExpr
         ])
     end,
@@ -937,20 +976,20 @@ enum_helper_one(E, Prefix) ->
     %% only its own half and underscores the other so the unused pattern
     %% variable stays warning-free.
     MatchClause = fun(Pattern, Result) ->
-        thrift_generator_codec_ast:clause([Pattern], none, [OkTuple(Result)])
+        clause([Pattern], none, [OkTuple(Result)])
     end,
-    Underscore = fun(Name) -> thrift_generator_codec_ast:v("_" ++ Name) end,
-    ToIntPair = thrift_generator_codec_ast:tuple_t([Int, Underscore("Atom")]),
-    FromIntPair = thrift_generator_codec_ast:tuple_t([Underscore("Int"), Atom]),
-    MissClause = thrift_generator_codec_ast:clause([thrift_generator_codec_ast:at(false)], none, [
-        thrift_generator_codec_ast:at(error)
+    Underscore = fun(Name) -> v("_" ++ Name) end,
+    ToIntPair = tuple_t([Int, Underscore("Atom")]),
+    FromIntPair = tuple_t([Underscore("Int"), Atom]),
+    MissClause = clause([at(false)], none, [
+        at(error)
     ]),
     Guard = fun(Fun) ->
-        [thrift_generator_codec_ast:call_local(Fun, [V])]
+        [call_local(Fun, [V])]
     end,
-    Union = fun(OkType) -> thrift_generator_codec_ast:ok_error_type(Anno, OkType, {atom, Anno, error}) end,
+    Union = fun(OkType) -> ok_error_type(Anno, OkType, {atom, Anno, error}) end,
     Doc = E#tg_enum.doc,
-    thrift_generator_emitter_syntax:doc_form(
+    doc_form(
         Doc,
         <<
             "Maps an enum member atom to its integer value; integers pass"
@@ -960,24 +999,24 @@ enum_helper_one(E, Prefix) ->
         [
             {attribute, Anno, spec,
                 {{ToInt, 1}, [
-                    thrift_generator_codec_ast:fun_type(
+                    fun_type(
                         [
                             {type, Anno, union, [
-                                thrift_generator_codec_ast:raw_type(atom),
-                                thrift_generator_codec_ast:raw_type(integer)
+                                raw_type(atom),
+                                raw_type(integer)
                             ]}
                         ],
-                        Union(thrift_generator_codec_ast:raw_type(integer))
+                        Union(raw_type(integer))
                     )
                 ]}}
         ] ++
-        thrift_generator_emitter_syntax:fn_form(ToInt, [
-            thrift_generator_codec_ast:clause([V], Guard(is_atom), [
-                thrift_generator_codec_ast:'case'(Keyfind(V, 2), [MatchClause(ToIntPair, Int), MissClause])
+        fn_form(ToInt, [
+            clause([V], Guard(is_atom), [
+                'case'(Keyfind(V, 2), [MatchClause(ToIntPair, Int), MissClause])
             ]),
-            thrift_generator_codec_ast:clause([V], Guard(is_integer), [OkTuple(V)])
+            clause([V], Guard(is_integer), [OkTuple(V)])
         ]) ++
-        thrift_generator_emitter_syntax:doc_form(
+        doc_form(
             Doc,
             <<
                 "Maps an integer to the enum member atom; unknown values"
@@ -987,15 +1026,15 @@ enum_helper_one(E, Prefix) ->
         [
             {attribute, Anno, spec,
                 {{FromInt, 1}, [
-                    thrift_generator_codec_ast:fun_type(
-                        [thrift_generator_codec_ast:raw_type(integer)],
-                        Union(thrift_generator_codec_ast:raw_type(atom))
+                    fun_type(
+                        [raw_type(integer)],
+                        Union(raw_type(atom))
                     )
                 ]}}
         ] ++
-        thrift_generator_emitter_syntax:fn_form(FromInt, [
-            thrift_generator_codec_ast:clause([V], none, [
-                thrift_generator_codec_ast:'case'(Keyfind(V, 1), [MatchClause(FromIntPair, Atom), MissClause])
+        fn_form(FromInt, [
+            clause([V], none, [
+                'case'(Keyfind(V, 1), [MatchClause(FromIntPair, Atom), MissClause])
             ])
         ]).
 
@@ -1021,15 +1060,15 @@ const_entries(Mod) ->
 -spec const_forms(#tg_module{}) -> items().
 const_forms(Mod) ->
     lists:append([
-        thrift_generator_emitter_syntax:doc_form(C#tg_const.doc, <<"The constant's value as declared in the IDL.">>) ++
+        doc_form(C#tg_const.doc, <<"The constant's value as declared in the IDL.">>) ++
             [
                 {attribute, ?ANNO, spec,
                     {{const_name(Mod, C), 0}, [
-                        thrift_generator_codec_ast:fun_type([], const_spec_type(C#tg_const.type))
+                        fun_type([], const_spec_type(C#tg_const.type))
                     ]}}
             ] ++
-            thrift_generator_emitter_syntax:fn_form(const_name(Mod, C), [
-                thrift_generator_emitter_syntax:fn_clause(
+            fn_form(const_name(Mod, C), [
+                fn_clause(
                     [], thrift_generator_emitter_record:const_literal(C#tg_const.value)
                 )
             ])
@@ -1048,7 +1087,7 @@ const_name(Mod, C) ->
 
 -spec const_spec_type(resolved_thrift_type()) -> ast().
 const_spec_type({base, B, _}) ->
-    thrift_generator_codec_ast:base_erlang_type(B);
+    base_erlang_type(B);
 const_spec_type({list, T, _}) ->
     {type, ?ANNO, list, [const_spec_type(T)]};
 const_spec_type({set, T, _}) ->
@@ -1059,7 +1098,7 @@ const_spec_type({map, K, V, _}) ->
         {type, Anno, map_field_assoc, [const_spec_type(K), const_spec_type(V)]}
     ]};
 const_spec_type({resolved_ref, _, _, _}) ->
-    thrift_generator_codec_ast:raw_type(term).
+    raw_type(term).
 
 %%--------------------------------------------------------------------
 %% Introspection forms
@@ -1068,9 +1107,9 @@ const_spec_type({resolved_ref, _, _, _}) ->
 -spec struct_info_forms(#tg_module{}, #ectx{}) -> items().
 struct_info_forms(Mod, Ctx) ->
     Clauses = [
-        thrift_generator_emitter_syntax:fn_clause(
-            [thrift_generator_codec_ast:literal(S#tg_struct.name)],
-            thrift_generator_codec_ast:literal(struct_desc(S, Ctx))
+        fn_clause(
+            [literal(S#tg_struct.name)],
+            literal(struct_desc(S, Ctx))
         )
      || S <- Mod#tg_module.structs
     ],
@@ -1083,9 +1122,9 @@ struct_desc(S, Ctx) ->
 -spec enum_info_forms(#tg_module{}) -> items().
 enum_info_forms(Mod) ->
     Clauses = [
-        thrift_generator_emitter_syntax:fn_clause(
-            [thrift_generator_codec_ast:literal(E#tg_enum.name)],
-            thrift_generator_codec_ast:literal(thrift_generator_ir:enum_desc(E))
+        fn_clause(
+            [literal(E#tg_enum.name)],
+            literal(thrift_generator_ir:enum_desc(E))
         )
      || E <- Mod#tg_module.enums
     ],
@@ -1095,12 +1134,12 @@ enum_info_forms(Mod) ->
 %% unknown key answers `error`, mirroring the official generator.
 -spec total_form(atom(), [ast()]) -> items().
 total_form(Name, Clauses) ->
-    thrift_generator_emitter_syntax:fn_form(
+    fn_form(
         Name,
         Clauses ++
             [
-                thrift_generator_emitter_syntax:fn_clause(
-                    [thrift_generator_codec_ast:v("_")], thrift_generator_codec_ast:literal(error)
+                fn_clause(
+                    [v("_")], literal(error)
                 )
             ]
     ).
@@ -1110,44 +1149,44 @@ function_info_forms(Mod, Ctx) ->
     Clauses =
         lists:append([
             [
-                thrift_generator_emitter_syntax:fn_clause(
+                fn_clause(
                     [
-                        thrift_generator_codec_ast:literal(F#tg_function.name),
-                        thrift_generator_codec_ast:literal(params)
+                        literal(F#tg_function.name),
+                        literal(params)
                     ],
-                    thrift_generator_codec_ast:literal(thrift_generator_ir:params_desc(F, Ctx))
+                    literal(thrift_generator_ir:params_desc(F, Ctx))
                 ),
-                thrift_generator_emitter_syntax:fn_clause(
+                fn_clause(
                     [
-                        thrift_generator_codec_ast:literal(F#tg_function.name),
-                        thrift_generator_codec_ast:literal(oneway)
+                        literal(F#tg_function.name),
+                        literal(oneway)
                     ],
-                    thrift_generator_codec_ast:literal(F#tg_function.oneway)
+                    literal(F#tg_function.oneway)
                 ),
-                thrift_generator_emitter_syntax:fn_clause(
+                fn_clause(
                     [
-                        thrift_generator_codec_ast:literal(F#tg_function.name),
-                        thrift_generator_codec_ast:literal(reply)
+                        literal(F#tg_function.name),
+                        literal(reply)
                     ],
-                    thrift_generator_codec_ast:literal(thrift_generator_ir:reply_desc(F, Ctx))
+                    literal(thrift_generator_ir:reply_desc(F, Ctx))
                 ),
-                thrift_generator_emitter_syntax:fn_clause(
+                fn_clause(
                     [
-                        thrift_generator_codec_ast:literal(F#tg_function.name),
-                        thrift_generator_codec_ast:literal(exceptions)
+                        literal(F#tg_function.name),
+                        literal(exceptions)
                     ],
-                    thrift_generator_codec_ast:literal(thrift_generator_ir:exceptions_desc(F, Ctx))
+                    literal(thrift_generator_ir:exceptions_desc(F, Ctx))
                 )
             ]
          || F <- service_functions(Mod)
         ]),
-    thrift_generator_emitter_syntax:fn_form(
+    fn_form(
         function_info,
         Clauses ++
             [
-                thrift_generator_emitter_syntax:fn_clause(
-                    [thrift_generator_codec_ast:v("_"), thrift_generator_codec_ast:v("_")],
-                    thrift_generator_codec_ast:literal(error)
+                fn_clause(
+                    [v("_"), v("_")],
+                    literal(error)
                 )
             ]
     ).
@@ -1182,8 +1221,8 @@ service_info_forms(Mod, Ctx, Plan) ->
         {S#tg_service.name, service_entry(S#tg_service.name, S#tg_service.functions, TypesMod, Ctx, #{}, Plan)}
      || S <- Mod#tg_module.services
     ],
-    thrift_generator_emitter_syntax:fn_form(service_info, [
-        thrift_generator_emitter_syntax:fn_clause([], thrift_generator_codec_ast:literal(maps:from_list(Entries)))
+    fn_form(service_info, [
+        fn_clause([], literal(maps:from_list(Entries)))
     ]).
 
 -spec service_entry(binary(), [#tg_function{}], module(), #ectx{}, map(), #tg_codec_plan{}) ->
@@ -1249,20 +1288,20 @@ rpc_protocol_module(json) -> thrift_runtime_json.
 -spec record_fields_forms(#tg_module{}) -> items().
 record_fields_forms(Mod) ->
     Clauses = [
-        thrift_generator_emitter_syntax:fn_clause(
-            [thrift_generator_codec_ast:literal(S#tg_struct.name)],
-            thrift_generator_codec_ast:literal(fields_decl(S, Mod#tg_module.prefix))
+        fn_clause(
+            [literal(S#tg_struct.name)],
+            literal(fields_decl(S, Mod#tg_module.prefix))
         )
      || S <- Mod#tg_module.structs
     ],
-    thrift_generator_emitter_syntax:doc_false_form() ++
-        thrift_generator_emitter_syntax:fn_form(
+    doc_false_form() ++
+        fn_form(
             record_fields,
             Clauses ++
                 [
-                    thrift_generator_emitter_syntax:fn_clause(
-                        [thrift_generator_codec_ast:v("_")],
-                        thrift_generator_codec_ast:literal(none)
+                    fn_clause(
+                        [v("_")],
+                        literal(none)
                     )
                 ]
         ).
@@ -1309,7 +1348,7 @@ compile_one(Name, Forms) ->
     %% warnings_as_errors: the emitter is the first consumer of its own
     %% output — a generated warning (a misplaced -doc, an unused
     %% variable) fails here instead of at the code generator's user.
-    case compile:forms(thrift_generator_emitter_syntax:code_forms(Forms), [return, binary, warnings_as_errors]) of
+    case compile:forms(code_forms(Forms), [return, binary, warnings_as_errors]) of
         {ok, Name, Beam, _Warnings} ->
             {ok, Name, Beam};
         {error, Errors, _Warnings} ->

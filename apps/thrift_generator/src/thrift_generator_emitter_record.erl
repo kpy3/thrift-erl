@@ -31,6 +31,15 @@ functions.
 
 -include("thrift_generator_form.hrl").
 
+-import(thrift_generator_codec_ast, [
+    list_lit/1,
+    literal/1,
+    map/1,
+    map_field_assoc/2,
+    remote/3,
+    undefined_union/1
+]).
+
 -type ast() :: thrift_generator_codec_ast:ast().
 
 %% The typed record declaration: each field carries its type — in the
@@ -67,7 +76,7 @@ field_type_node(F, Ctx) ->
         required ->
             Type;
         _ ->
-            thrift_generator_codec_ast:undefined_union(Type)
+            undefined_union(Type)
     end.
 
 %% A set field's default literal is wire-shaped (a list); under a
@@ -80,9 +89,9 @@ set_default_expr({set, _, Ann}, Default) ->
         list ->
             Default;
         sets ->
-            thrift_generator_codec_ast:remote(sets, from_list, [Default]);
+            remote(sets, from_list, [Default]);
         ordset ->
-            thrift_generator_codec_ast:remote(ordsets, from_list, [Default])
+            remote(ordsets, from_list, [Default])
     end;
 set_default_expr(_Type, Default) ->
     Default.
@@ -93,13 +102,13 @@ set_default_expr(_Type, Default) ->
 
 -spec const_literal(const_value()) -> erl_parse:abstract_expr().
 const_literal({ref, Name}) ->
-    thrift_generator_codec_ast:literal(binary_to_atom(Name, utf8));
+    literal(binary_to_atom(Name, utf8));
 const_literal({list, Values}) ->
-    thrift_generator_codec_ast:list_lit([const_literal(V) || V <- Values]);
+    list_lit([const_literal(V) || V <- Values]);
 const_literal({map, KVs}) ->
-    thrift_generator_codec_ast:map([
-        thrift_generator_codec_ast:map_field_assoc(const_literal(K), const_literal(V))
+    map([
+        map_field_assoc(const_literal(K), const_literal(V))
      || {K, V} <- KVs
     ]);
 const_literal(Value) ->
-    thrift_generator_codec_ast:literal(Value).
+    literal(Value).
