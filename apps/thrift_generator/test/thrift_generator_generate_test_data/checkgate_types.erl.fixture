@@ -1084,7 +1084,8 @@ encode_checkgate_point_json_fields_f1(Value, Comma, Acc) ->
                 V =< 2147483647 ->
             encode_checkgate_point_json_fields_f2(Value,
                                                   <<",">>,
-                                                  [[Comma, <<"\"1\":{\"i32\":">>, integer_to_binary(V), <<"}">>] | Acc]);
+                                                  [[Comma, <<"\"1\":{\"i32\":">>, integer_to_binary(V), <<"}">>] |
+                                                   Acc]);
         #{<<"x">> := OtherV} ->
             {error, {encode, {value_does_not_match_type, OtherV}}};
         _ ->

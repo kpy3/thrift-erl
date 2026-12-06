@@ -24,9 +24,13 @@ module's items to source text.
 Everything here is a raw `erl_parse` abstract form built directly, or a
 `{text, _}` source fragment for what has no form at all (comments and
 preprocessor directives). `format/1` is the single renderer: forms go
-through `erl_pp`, text fragments pass through unchanged. The node
-constructors the forms are built from — expressions, patterns, type
-nodes, literal terms — live in `thrift_generator_codec_ast`.
+through `erl_pp`, text fragments pass through unchanged. A form whose
+print overshoots the budget re-renders at four columns under it and the
+render with fewer over-wide lines wins — erl_pp tests the width before
+appending trailing tokens, so an otherwise-fitting head can print past
+the budget. The node constructors the forms are built from —
+expressions, patterns, type nodes, literal terms — live in
+`thrift_generator_codec_ast`.
 """.
 
 -export([
@@ -333,7 +337,42 @@ source({attribute, _Anno, doc, String}) when is_list(String) ->
 source({attribute, _Anno, moduledoc, String}) when is_list(String) ->
     [wrap_doc_attribute(moduledoc, String), "\n"];
 source(Form) ->
-    erl_pp:form(Form, ?PRINT).
+    Printed = unicode:characters_to_binary(erl_pp:form(Form, ?PRINT)),
+    case count_overwide(Printed) of
+        0 ->
+            Printed;
+        Overwide ->
+            refit(Form, Printed, Overwide)
+    end.
+
+%% A form with an over-wide line re-renders at a narrower trial width and
+%% the render with fewer over-wide lines wins — a tie keeps the original.
+%% The trial width sits four under the budget: erl_pp tests the width
+%% before appending a sequence's trailing tokens (` ->', `).', `,'), so a
+%% line that fits without them can still reach ?LINE_WIDTH + 4 when
+%% printed at the budget, and ?LINE_WIDTH - 4 is the widest setting where
+%% nothing misjudged lands over it.
+
+-define(REFIT_WIDTH, ?LINE_WIDTH - 4).
+
+refit(Form, Printed, Overwide) ->
+    Trial = unicode:characters_to_binary(erl_pp:form(Form, [{linewidth, ?REFIT_WIDTH}])),
+    case count_overwide(Trial) < Overwide of
+        true ->
+            Trial;
+        false ->
+            Printed
+    end.
+
+count_overwide(Text) ->
+    length([
+        Line
+     || Line <- binary:split(Text, <<"\n">>, [global, trim]),
+        overwide(Line)
+    ]).
+
+overwide(Line) ->
+    string:length(Line) > ?LINE_WIDTH.
 
 wrap_doc_attribute(Name, String) ->
     Head = "-" ++ atom_to_list(Name) ++ "(\"",

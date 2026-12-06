@@ -827,12 +827,19 @@ json_decode_heads_and_line_width(Config) ->
         {match, _},
         re:run(ClientSrc, <<"thrift_runtime_client:oneway\\(Client, <<\"store\">>, Args, Timeout\\)">>, [])
     ),
-    %% every client code line fits the 120-column budget — the stepwise
-    %% shape removes the nested-descriptor calls; comments are exempt
-    %% (the banner names the environment-dependent IDL path)
+    %% every client and types code line fits the 120-column budget — the
+    %% stepwise client shape and the renderer's over-wide-form refit
+    %% remove the nesting-driven overshoots (the repr module's deep
+    %% container fold is the remaining family, pinned by the renderer
+    %% test below); comments are exempt (the banner names the
+    %% environment-dependent IDL path)
     ?assertEqual(
         [],
         [Line || Line <- binary:split(ClientSrc, <<"\n">>, [global]), wide_line(Line)]
+    ),
+    ?assertEqual(
+        [],
+        [Line || Line <- binary:split(TypesSrc, <<"\n">>, [global]), wide_line(Line)]
     ),
     Results = thrift_generator_emitter:compile_sources(Model),
     ?assertMatch([{ok, _, _} | _], Results),
