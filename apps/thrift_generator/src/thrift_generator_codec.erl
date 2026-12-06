@@ -651,16 +651,10 @@ has_string(Types) ->
     lists:any(
         fun
             ({base, B}) -> B =:= string orelse B =:= binary;
-            (T) -> has_string(children(T))
+            (T) -> has_string(thrift_generator_codec_ast:children(T))
         end,
         Types
     ).
-
--spec children(wire_type()) -> [wire_type()].
-children({list, T}) -> [T];
-children({set, T, _Impl}) -> [T];
-children({map, K, V}) -> [K, V];
-children(_) -> [].
 
 -spec container_forms(wire_type(), #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
     thrift_generator_emitter_syntax:items().

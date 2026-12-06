@@ -100,7 +100,8 @@ their emitters.
     t_ok/1,
     t_error/0,
     t_union/1,
-    spec_form/3
+    spec_form/3,
+    children/1
 ]).
 
 -include("thrift_generator_form.hrl").
@@ -132,6 +133,12 @@ their emitters.
 -type ok_step() :: {ast(), ok_head(), [ast()]}.
 
 -export_type([ast/0, ok_step/0]).
+
+-spec children(thrift_generator_codec_common:wire_type()) -> [thrift_generator_codec_common:wire_type()].
+children({list, T}) -> [T];
+children({set, T, _Impl}) -> [T];
+children({map, K, V}) -> [K, V];
+children(_) -> [].
 
 %%--------------------------------------------------------------------
 %% AST helpers (raw erl_parse trees)

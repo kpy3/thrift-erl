@@ -92,13 +92,7 @@ enum_registry([{enum, Desc} | Rest], Acc) ->
         _ -> enum_registry(Rest, Acc#{Desc => map_size(Acc) + 1})
     end;
 enum_registry([T | Rest], Acc) ->
-    enum_registry(children(T) ++ Rest, Acc).
-
--spec children(wire_type()) -> [wire_type()].
-children({list, T}) -> [T];
-children({set, T, _Impl}) -> [T];
-children({map, K, V}) -> [K, V];
-children(_) -> [].
+    enum_registry(thrift_generator_codec_ast:children(T) ++ Rest, Acc).
 
 -doc "Renders a wire type as a private helper-name fragment.".
 -spec type_name(wire_type(), registry()) -> binary().
@@ -254,7 +248,7 @@ decode_body_name(Decode) ->
 -spec export_entries(wire | compact | json, #tg_codec_plan{}) -> [{atom(), arity()}].
 export_entries(Protocol, Plan) ->
     Names = maps:get(Protocol, Plan#tg_codec_plan.codec_names),
-    [{protocol_index(Protocol), 1}] ++
+    [{codec_index_name(Protocol), 1}] ++
         lists:append([
             [{Encode, 1}, {Decode, 1}] ++
                 case Protocol of
@@ -265,32 +259,42 @@ export_entries(Protocol, Plan) ->
             {Encode, Decode} <- [maps:get(CS#tg_codec_struct.struct#tg_struct.name, Names)]
         ]).
 
+-doc "The codec index function name for one protocol — the only place\n"
+"the wire/compact/json atom maps to the exported name.".
+-spec codec_index_name(wire | compact | json) -> atom().
+codec_index_name(wire) -> binary_codec;
+codec_index_name(compact) -> compact_codec;
+codec_index_name(json) -> json_codec.
+
+-type ast() :: thrift_generator_codec_ast:ast().
+
+-doc "The clauses of the public codec index of one protocol — declared structs only, no catch-all.".
+-spec codec_index_clauses(wire | compact | json, #tg_codec_plan{}) -> [ast()].
+codec_index_clauses(Protocol, Plan) ->
+    Names = maps:get(Protocol, Plan#tg_codec_plan.codec_names),
+    [
+        clause([name_lit(CS#tg_codec_struct.struct#tg_struct.name)], none, [
+            tuple_t([
+                at(ok),
+                tuple_t([
+                    {'fun', ?ANNO, {function, Encode, 1}},
+                    {'fun', ?ANNO, {function, index_decode_name(Protocol, Decode), 1}}
+                ])
+            ])
+        ])
+     || CS <- Plan#tg_codec_plan.declared,
+        {Encode, Decode} <- [maps:get(CS#tg_codec_struct.struct#tg_struct.name, Names)]
+    ].
+
 -doc "Builds the public codec index of one protocol.".
 -spec codec_index_forms(wire | compact | json, #tg_codec_plan{}) -> items().
 codec_index_forms(Protocol, Plan) ->
-    Names = maps:get(Protocol, Plan#tg_codec_plan.codec_names),
     Clauses =
-        [
-            clause([name_lit(CS#tg_codec_struct.struct#tg_struct.name)], none, [
-                tuple_t([
-                    at(ok),
-                    tuple_t([
-                        {'fun', ?ANNO, {function, Encode, 1}},
-                        {'fun', ?ANNO, {function, index_decode_name(Protocol, Decode), 1}}
-                    ])
-                ])
-            ])
-         || CS <- Plan#tg_codec_plan.declared,
-            {Encode, Decode} <- [maps:get(CS#tg_codec_struct.struct#tg_struct.name, Names)]
-        ] ++ [clause([v(index_unknown_name(Protocol))], none, [at(error)])],
-    Index = protocol_index(Protocol),
+        codec_index_clauses(Protocol, Plan) ++
+            [clause([v(index_unknown_name(Protocol))], none, [at(error)])],
+    Index = codec_index_name(Protocol),
     thrift_generator_emitter_syntax:doc_false_form() ++
         [codec_index_spec(Protocol, Index), {function, ?ANNO, Index, 1, Clauses}].
-
--spec protocol_index(wire | compact | json) -> atom().
-protocol_index(wire) -> binary_codec;
-protocol_index(compact) -> compact_codec;
-protocol_index(json) -> json_codec.
 
 -spec index_decode_name(wire | compact | json, atom()) -> atom().
 index_decode_name(json, Decode) -> decode_body_name(Decode);

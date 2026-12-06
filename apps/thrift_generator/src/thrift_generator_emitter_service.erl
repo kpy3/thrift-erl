@@ -464,15 +464,27 @@ client_forms(Svc, Mod, ServerMod, ClientMod, Ctx) ->
 %% back through `thrift_runtime_rpc:call_result_from_wire`, so records
 %% surface here.
 
--spec client_fn(#tg_function{}, #ectx{}) -> {[{atom(), arity()}], items()}.
-client_fn(F, Ctx) ->
+-spec client_fn_short(#tg_function{}, #ectx{}) -> {[{atom(), arity()}], items()}.
+client_fn_short(F, _Ctx) ->
     Name = function_atom(F#tg_function.name),
     NParams = length(F#tg_function.params),
     ShortArgs = [v("Client")] ++ param_vars(NParams),
-    LongArgs = ShortArgs ++ [v("Timeout")],
     ShortCall = call_local(
         Name, ShortArgs ++ [i(?DEFAULT_TIMEOUT)]
     ),
+    ShortClause = clause(ShortArgs, none, [ShortCall]),
+    Exports = [{Name, NParams + 1}],
+    Forms =
+        doc_form(F#tg_function.doc, short_client_doc(F)) ++
+            spec_form(F, NParams + 1, oneway_ret(F)) ++
+            fn_form(Name, [ShortClause]),
+    {Exports, Forms}.
+
+-spec client_fn_long(#tg_function{}, #ectx{}) -> {[{atom(), arity()}], items()}.
+client_fn_long(F, Ctx) ->
+    Name = function_atom(F#tg_function.name),
+    NParams = length(F#tg_function.params),
+    LongArgs = [v("Client")] ++ param_vars(NParams) ++ [v("Timeout")],
     %% The descriptors are embedded literally, not resolved through
     %% `TypesMod:function_info/2': that table is method-name keyed and
     %% same-named methods of another service of one file would hand this
@@ -509,17 +521,19 @@ client_fn(F, Ctx) ->
                     ])
                 ]
         end,
-    ShortClause = clause(ShortArgs, none, [ShortCall]),
     LongClause = clause(LongArgs, none, LongBody),
-    Exports = [{Name, NParams + 1}, {Name, NParams + 2}],
+    Exports = [{Name, NParams + 2}],
     Forms =
-        doc_form(F#tg_function.doc, short_client_doc(F)) ++
-            spec_form(F, NParams + 1, oneway_ret(F)) ++
-            fn_form(Name, [ShortClause]) ++
-            doc_form(F#tg_function.doc, long_client_doc(F)) ++
+        doc_form(F#tg_function.doc, long_client_doc(F)) ++
             spec_form(F, NParams + 2, call_ret()) ++
             fn_form(Name, [LongClause]),
     {Exports, Forms}.
+
+-spec client_fn(#tg_function{}, #ectx{}) -> {[{atom(), arity()}], items()}.
+client_fn(F, Ctx) ->
+    {ShortExports, ShortForms} = client_fn_short(F, Ctx),
+    {LongExports, LongForms} = client_fn_long(F, Ctx),
+    {ShortExports ++ LongExports, ShortForms ++ LongForms}.
 
 %% The long-form wrapper delegates to `thrift_runtime_client` either the
 %% oneway or the request/response call; both take the same shape.
