@@ -44,7 +44,7 @@ runtime are their only callers.
     codec_index_forms/2
 ]).
 
--export_type([wire_type/0, enum_desc/0, registry/0]).
+-export_type([wire_type/0, enum_desc/0, registry/0, items/0]).
 
 -include("thrift_generator_model.hrl").
 
@@ -55,19 +55,20 @@ runtime are their only callers.
     tuple_t_type/1,
     clause/3,
     name_lit/1,
-    t_atom/1,
-    t_atom_lit/1,
+    raw_type/1,
     t_ok/1,
     t_union/1,
-    t_fun/2,
+    fun_type/2,
     spec_form/3,
     atom_concat/2
 ]).
 
--define(ANNO, erl_anno:new(0)).
+-include("thrift_generator_form.hrl").
 
 -type enum_desc() :: [{integer(), atom()}].
 -type registry() :: #{enum_desc() => pos_integer()}.
+-type items() :: thrift_generator_emitter_syntax:items().
+
 -type wire_type() ::
     {base, atom()}
     | {enum, enum_desc()}
@@ -91,13 +92,7 @@ enum_registry([{enum, Desc} | Rest], Acc) ->
         _ -> enum_registry(Rest, Acc#{Desc => map_size(Acc) + 1})
     end;
 enum_registry([T | Rest], Acc) ->
-    enum_registry(children(T) ++ Rest, Acc).
-
--spec children(wire_type()) -> [wire_type()].
-children({list, T}) -> [T];
-children({set, T, _Impl}) -> [T];
-children({map, K, V}) -> [K, V];
-children(_) -> [].
+    enum_registry(thrift_generator_codec_ast:children(T) ++ Rest, Acc).
 
 -doc "Renders a wire type as a private helper-name fragment.".
 -spec type_name(wire_type(), registry()) -> binary().
@@ -215,7 +210,7 @@ elem_type({list, T}) -> T;
 elem_type({set, T}) -> T.
 
 -doc "Returns local helper calls and their transitive dependencies found in forms.".
--spec used_helpers(erl_syntax:forms(), #{atom() => [atom()]}) -> [atom()].
+-spec used_helpers(items(), #{atom() => [atom()]}) -> [atom()].
 used_helpers(Forms, Dependencies) ->
     closure(lists:usort(collect_calls(Forms)), Dependencies, #{}).
 
@@ -253,7 +248,7 @@ decode_body_name(Decode) ->
 -spec export_entries(wire | compact | json, #tg_codec_plan{}) -> [{atom(), arity()}].
 export_entries(Protocol, Plan) ->
     Names = maps:get(Protocol, Plan#tg_codec_plan.codec_names),
-    [{protocol_index(Protocol), 1}] ++
+    [{codec_index_name(Protocol), 1}] ++
         lists:append([
             [{Encode, 1}, {Decode, 1}] ++
                 case Protocol of
@@ -264,32 +259,42 @@ export_entries(Protocol, Plan) ->
             {Encode, Decode} <- [maps:get(CS#tg_codec_struct.struct#tg_struct.name, Names)]
         ]).
 
--doc "Builds the public codec index of one protocol.".
--spec codec_index_forms(wire | compact | json, #tg_codec_plan{}) -> erl_syntax:forms().
-codec_index_forms(Protocol, Plan) ->
+-doc "The codec index function name for one protocol — the only place\n"
+"the wire/compact/json atom maps to the exported name.".
+-spec codec_index_name(wire | compact | json) -> atom().
+codec_index_name(wire) -> binary_codec;
+codec_index_name(compact) -> compact_codec;
+codec_index_name(json) -> json_codec.
+
+-type ast() :: thrift_generator_codec_ast:ast().
+
+-doc "The clauses of the public codec index of one protocol — declared structs only, no catch-all.".
+-spec codec_index_clauses(wire | compact | json, #tg_codec_plan{}) -> [ast()].
+codec_index_clauses(Protocol, Plan) ->
     Names = maps:get(Protocol, Plan#tg_codec_plan.codec_names),
-    Clauses =
-        [
-            clause([name_lit(CS#tg_codec_struct.struct#tg_struct.name)], none, [
+    [
+        clause([name_lit(CS#tg_codec_struct.struct#tg_struct.name)], none, [
+            tuple_t([
+                at(ok),
                 tuple_t([
-                    at(ok),
-                    tuple_t([
-                        {'fun', ?ANNO, {function, Encode, 1}},
-                        {'fun', ?ANNO, {function, index_decode_name(Protocol, Decode), 1}}
-                    ])
+                    {'fun', ?ANNO, {function, Encode, 1}},
+                    {'fun', ?ANNO, {function, index_decode_name(Protocol, Decode), 1}}
                 ])
             ])
-         || CS <- Plan#tg_codec_plan.declared,
-            {Encode, Decode} <- [maps:get(CS#tg_codec_struct.struct#tg_struct.name, Names)]
-        ] ++ [clause([v(index_unknown_name(Protocol))], none, [at(error)])],
-    Index = protocol_index(Protocol),
+        ])
+     || CS <- Plan#tg_codec_plan.declared,
+        {Encode, Decode} <- [maps:get(CS#tg_codec_struct.struct#tg_struct.name, Names)]
+    ].
+
+-doc "Builds the public codec index of one protocol.".
+-spec codec_index_forms(wire | compact | json, #tg_codec_plan{}) -> items().
+codec_index_forms(Protocol, Plan) ->
+    Clauses =
+        codec_index_clauses(Protocol, Plan) ++
+            [clause([v(index_unknown_name(Protocol))], none, [at(error)])],
+    Index = codec_index_name(Protocol),
     thrift_generator_emitter_syntax:doc_false_form() ++
         [codec_index_spec(Protocol, Index), {function, ?ANNO, Index, 1, Clauses}].
-
--spec protocol_index(wire | compact | json) -> atom().
-protocol_index(wire) -> binary_codec;
-protocol_index(compact) -> compact_codec;
-protocol_index(json) -> json_codec.
 
 -spec index_decode_name(wire | compact | json, atom()) -> atom().
 index_decode_name(json, Decode) -> decode_body_name(Decode);
@@ -302,26 +307,26 @@ index_unknown_name(_) -> "_".
 -spec codec_index_spec(wire | compact | json, atom()) -> tuple().
 codec_index_spec(json, Index) ->
     spec_form(Index, 1, [
-        t_fun(
-            [t_atom(binary)],
+        fun_type(
+            [raw_type(binary)],
             t_union([
                 t_ok(
                     tuple_t_type([
-                        t_fun([t_atom(term)], t_atom(term)),
-                        t_fun([t_atom(term)], t_atom(term))
+                        fun_type([raw_type(term)], raw_type(term)),
+                        fun_type([raw_type(term)], raw_type(term))
                     ])
                 ),
-                t_atom_lit(error)
+                at(error)
             ])
         )
     ]);
 codec_index_spec(_, Index) ->
     spec_form(Index, 1, [
-        t_fun(
-            [t_atom(binary)],
+        fun_type(
+            [raw_type(binary)],
             t_union([
-                t_ok(tuple_t_type([t_atom('fun'), t_atom('fun')])),
-                t_atom_lit(error)
+                t_ok(tuple_t_type([raw_type('fun'), raw_type('fun')])),
+                at(error)
             ])
         )
     ]).

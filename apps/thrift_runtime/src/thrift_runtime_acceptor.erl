@@ -81,9 +81,9 @@ mechanism.
 Starts the listener.
 
 The options are validated and normalized first: an invalid map answers
-`{error, Reason}' — the strict option vocabulary of
-`thrift_runtime_options:acceptor_options/1' — without binding a port.
-The direct acceptor rejects `name' (only `thrift_runtime_server'
+`{error, Reason}` — the strict option vocabulary of
+`thrift_runtime_options:acceptor_options/1` — without binding a port.
+The direct acceptor rejects `name` (only `thrift_runtime_server`
 accepts it). `init` fails (stopping the server) if the port cannot be
 bound.
 """.

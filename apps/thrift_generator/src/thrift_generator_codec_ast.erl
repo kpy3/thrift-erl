@@ -15,16 +15,15 @@
 -module(thrift_generator_codec_ast).
 
 -moduledoc """
-Raw `erl_parse` vocabulary shared by the specialized wire-codec emitters
-(`thrift_generator_codec` for the binary protocol and its compact/JSON
-siblings).
+The raw `erl_parse` vocabulary every emitter builds its forms with:
+variables, literals, calls, clauses, case and match expressions, maps,
+binary segments, list comprehensions, type nodes, plus the shared
+clause shapes and step chains of the wire-codec loops.
 
-Patterns, binary segment options, guards and comprehension qualifiers
-have no convenient `erl_syntax` constructors, so the codec emitters
-build raw trees and let `erl_pp` render them; doc and spec attributes
-stay syntax trees like everywhere else in the emitter. Everything here
-is protocol-agnostic — the binary- and compact-specific shapes (fixed
-width headers, length prefixes) stay in their emitters.
+The forms go to `thrift_generator_emitter_syntax:format/1`, the single
+renderer. Everything here is protocol-agnostic — the binary- and
+compact-specific shapes (fixed width headers, length prefixes) stay in
+their emitters.
 """.
 
 -export([
@@ -48,8 +47,14 @@ width headers, length prefixes) stay in their emitters.
     more_tail/0,
     other_tail/0,
     other_clause/1,
+    ok_steps/2,
     'case'/2,
     lc/2,
+    match/2,
+    map/1,
+    map_update/2,
+    map_field_assoc/2,
+    map_field_exact/2,
     map_exact/2,
     map_empty/0,
     map_put/3,
@@ -81,28 +86,59 @@ width headers, length prefixes) stay in their emitters.
     map_decode_pairs_form/5,
     base_present_clause/5,
     base_field_clauses/5,
+    term_type/0,
+    raw_type/1,
+    base_erlang_type/1,
+    user_type/1,
+    remote_type/2,
+    undefined_union/1,
+    ok_error_type/3,
+    error_term_type/1,
     fun_type/2,
-    t_atom/1,
-    t_atom_lit/1,
     t_map_exact/0,
     t_map_loose/0,
     t_ok/1,
     t_error/0,
     t_union/1,
-    t_fun/2,
-    spec_form/3
+    spec_form/3,
+    children/1
 ]).
 
--define(ANNO, erl_anno:new(0)).
+-include("thrift_generator_form.hrl").
 
 -include("thrift_generator_model.hrl").
 
-%% A raw `erl_parse' tree (stdlib exports no type for them); the doc and
-%% spec attributes and the returned form list stay syntax trees.
+%% A raw `erl_parse` node: an expression, a pattern, a clause, a type
+%% node or a whole form.
 
--type ast() :: tuple().
+-type ast() ::
+    erl_parse:abstract_expr()
+    | erl_parse:abstract_type()
+    | erl_parse:abstract_clause()
+    | erl_parse:abstract_form().
 
--export_type([ast/0]).
+%% What one step of an `ok_steps/2' chain binds out of its `{ok, _}'
+%% answer: a variable by name, or — as `{pat, Pattern}' — a pattern the
+%% answer carries (a nested tuple).
+
+-type ok_bind() :: string() | {pat, ast()}.
+
+%% The ok clause of one step: what it binds, or the same with the guard
+%% it carries.
+
+-type ok_head() :: [ok_bind()] | {[ok_bind()], none | [ast()]}.
+
+%% One step: the call it runs, its ok clause and the clauses after it.
+
+-type ok_step() :: {ast(), ok_head(), [ast()]}.
+
+-export_type([ast/0, ok_step/0]).
+
+-spec children(thrift_generator_codec_common:wire_type()) -> [thrift_generator_codec_common:wire_type()].
+children({list, T}) -> [T];
+children({set, T, _Impl}) -> [T];
+children({map, K, V}) -> [K, V];
+children(_) -> [].
 
 %%--------------------------------------------------------------------
 %% AST helpers (raw erl_parse trees)
@@ -156,7 +192,7 @@ list_lit(Elements) ->
 %% test list); the modern abstract format wants `[]` for no guard and a
 %% list of sequences otherwise, so both shapes are translated here.
 
--spec clause([ast()], none | [ast()], [ast()]) -> ast().
+-spec clause([ast()], none | [ast()], [ast()]) -> erl_parse:abstract_clause().
 clause(Patterns, Guard, Body) ->
     {clause, ?ANNO, Patterns, guard_sequence(Guard), Body}.
 
@@ -212,6 +248,32 @@ other_tail() ->
 other_clause(Name) ->
     clause([v(Name)], none, [v(Name)]).
 
+%% A chain of fallible steps: `case Call of {ok, Binds...} -> Next;
+%% Tails end' nested one level per step, so a failed step hands its
+%% answer straight up. Each step is the call it runs, what its `{ok, _}'
+%% clause binds and the clauses after it (the `{error, _} = Err -> Err'
+%% passthrough, an `Other -> Other' tail, the `more -> more' passthrough
+%% — in the order a hand-written case lists them). `Inner' is the body
+%% of the innermost ok clause.
+
+-spec ok_steps([ok_step()], ast()) -> ast().
+ok_steps([], Inner) ->
+    Inner;
+ok_steps([{Call, Head, Tails} | Rest], Inner) ->
+    'case'(Call, [ok_clause(Head, ok_steps(Rest, Inner)) | Tails]).
+
+-spec ok_clause(ok_head(), ast()) -> erl_parse:abstract_clause().
+ok_clause(Binds, Body) when is_list(Binds) ->
+    ok_clause({Binds, none}, Body);
+ok_clause({Binds, Guard}, Body) ->
+    clause([tuple_t([at(ok) | [bind(Bind) || Bind <- Binds]])], Guard, [Body]).
+
+-spec bind(ok_bind()) -> ast().
+bind(Name) when is_list(Name) ->
+    v(Name);
+bind({pat, Pattern}) ->
+    Pattern.
+
 -spec 'case'(ast(), [ast()]) -> ast().
 'case'(Expr, Clauses) ->
     {'case', ?ANNO, Expr, Clauses}.
@@ -230,7 +292,29 @@ map_empty() ->
 
 -spec map_put(ast(), ast(), ast()) -> ast().
 map_put(Base, K, V) ->
-    {map, ?ANNO, Base, [{map_field_assoc, ?ANNO, K, V}]}.
+    map_update(Base, [map_field_assoc(K, V)]).
+
+%% A literal map expression and an update of `Base` by several fields.
+
+-spec map([ast()]) -> ast().
+map(Fields) ->
+    {map, ?ANNO, Fields}.
+
+-spec map_update(ast(), [ast()]) -> ast().
+map_update(Base, Fields) ->
+    {map, ?ANNO, Base, Fields}.
+
+-spec map_field_assoc(ast(), ast()) -> ast().
+map_field_assoc(K, V) ->
+    {map_field_assoc, ?ANNO, K, V}.
+
+-spec map_field_exact(ast(), ast()) -> ast().
+map_field_exact(K, V) ->
+    {map_field_exact, ?ANNO, K, V}.
+
+-spec match(ast(), ast()) -> ast().
+match(Pattern, Expr) ->
+    {match, ?ANNO, Pattern, Expr}.
 
 -spec bin_seg(ast(), ast() | default, [atom()] | default) -> ast().
 bin_seg(Expr, Size, Types) ->
@@ -242,7 +326,11 @@ bin_pat(Segments) ->
 
 -spec bin_lit(binary()) -> ast().
 bin_lit(Bin) ->
-    {bin, ?ANNO, [{bin_element, ?ANNO, {string, ?ANNO, binary_to_list(Bin)}, default, default}]}.
+    bin_chars(binary_to_list(Bin)).
+
+-spec bin_chars(string()) -> ast().
+bin_chars(Chars) ->
+    {bin, ?ANNO, [{bin_element, ?ANNO, {string, ?ANNO, Chars}, default, default}]}.
 
 -spec name_lit(binary()) -> ast().
 name_lit(Bin) ->
@@ -268,17 +356,40 @@ err_decode(Reason) ->
 mismatch(Value) ->
     tuple_t([at(value_does_not_match_type), Value]).
 
+%% Binaries holding printable text print as `<<"text">>' at any depth —
+%% the byte-list form would swamp the generated descriptors. A binary
+%% that is not printable UTF-8 stays a string segment too: erl_pp prints
+%% its bytes escaped.
+
 -spec literal(term()) -> ast().
 literal(Term) when is_atom(Term) ->
     at(Term);
 literal(Term) when is_binary(Term) ->
-    bin_lit(Term);
+    case printable(Term) of
+        true -> bin_chars(unicode:characters_to_list(Term, utf8));
+        false -> bin_lit(Term)
+    end;
 literal(Term) when is_integer(Term) ->
     i(Term);
 literal(Term) when is_list(Term) ->
     list_lit([literal(Element) || Element <- Term]);
 literal(Term) when is_tuple(Term) ->
-    tuple_t([literal(Element) || Element <- tuple_to_list(Term)]).
+    tuple_t([literal(Element) || Element <- tuple_to_list(Term)]);
+literal(Term) when is_map(Term) ->
+    {map, ?ANNO, [map_field_assoc(literal(Key), literal(Value)) || Key := Value <- Term]};
+literal(Term) ->
+    erl_parse:abstract(Term).
+
+%% Printable per the unicode range: UTF-8 text (Cyrillic doc strings,
+%% string constants) prints as `<<"текст">>', raw byte strings keep
+%% their bytes.
+
+-spec printable(binary()) -> boolean().
+printable(Bin) ->
+    case unicode:characters_to_list(Bin, utf8) of
+        Chars when is_list(Chars) -> io_lib:printable_unicode_list(Chars);
+        _ -> false
+    end.
 
 -spec atom_concat(atom(), binary()) -> atom().
 atom_concat(Atom, Suffix) ->
@@ -390,8 +501,7 @@ missing_names(Bits, Seen) ->
         {op, ?ANNO, '=:=', {op, ?ANNO, 'band', Seen, v("B")}, i(0)}
     ]).
 
-%% Comprehension filters are bare expressions in the abstract format —
-%% the `{filter, _}' wrapper exists only in erl_syntax trees.
+%% Comprehension filters are bare expressions in the abstract format.
 
 -spec key_filter(ast(), ast(), boolean()) -> ast().
 key_filter(N, Map, true) ->
@@ -462,16 +572,13 @@ sequence_encode_elements_form(EncElems, EncodeElem) ->
     [
         clause([nil()], none, [ok_t(nil())]),
         clause([cons(v("V"), v("Rest"))], none, [
-            'case'(EncodeElem, [
-                ok_bind_clause(
-                    v("E"),
-                    'case'(call_local(EncElems, [v("Rest")]), [
-                        ok_bind_clause(v("RestIo"), ok_t(cons(v("E"), v("RestIo")))),
-                        error_clause()
-                    ])
-                ),
-                error_clause()
-            ])
+            ok_steps(
+                [
+                    {EncodeElem, ["E"], [error_clause()]},
+                    {call_local(EncElems, [v("Rest")]), ["RestIo"], [error_clause()]}
+                ],
+                ok_t(cons(v("E"), v("RestIo")))
+            )
         ])
     ].
 
@@ -510,23 +617,15 @@ sequence_decode_elements_form(DecElems, DecodeElem, CatchAll) ->
 map_decode_pairs_form(DecPairs, DecodeKey, DecodeVal, KeyCatchAll, ValueCatchAll) ->
     decode_loop_clauses(
         ok3(v("Acc"), v("Rest")),
-        'case'(DecodeKey, [
-            ok3_bind_clause(
-                v("K"),
-                v("Rest"),
-                'case'(DecodeVal, [
-                    ok3_bind_clause(
-                        v("V"),
-                        v("Rest1"),
-                        call_local(DecPairs, [
-                            {op, ?ANNO, '-', v("N"), i(1)}, v("Rest1"), map_put(v("Acc"), v("K"), v("V"))
-                        ])
-                    ),
-                    ValueCatchAll
-                ])
-            ),
-            KeyCatchAll
-        ])
+        ok_steps(
+            [
+                {DecodeKey, ["K", "Rest"], [KeyCatchAll]},
+                {DecodeVal, ["V", "Rest1"], [ValueCatchAll]}
+            ],
+            call_local(DecPairs, [
+                {op, ?ANNO, '-', v("N"), i(1)}, v("Rest1"), map_put(v("Acc"), v("K"), v("V"))
+            ])
+        )
     ).
 
 %% The two clauses every count-down decode loop pays: the zero clause
@@ -596,28 +695,84 @@ base_field_clauses(B, Name, Header, Next, PayloadFun) ->
     Present ++ [clause([map_exact(Name, v("OtherV"))], none, [err_encode(mismatch(v("OtherV")))])].
 
 %%--------------------------------------------------------------------
-%% Type AST helpers
+%% Type nodes
 %%--------------------------------------------------------------------
 
--spec fun_type([ast()], ast()) -> ast().
-fun_type(Args, Ret) ->
-    {type, ?ANNO, 'fun', [{type, ?ANNO, product, Args}, Ret]}.
+-spec term_type() -> ast().
+term_type() ->
+    {type, ?ANNO, term, []}.
 
--spec t_atom(atom()) -> ast().
-t_atom(Name) ->
+%% A built-in Erlang type by name (`integer()', `binary()'); `map'
+%% alone is the any-arrows form.
+
+-spec raw_type(atom()) -> ast().
+raw_type(map) ->
+    {type, ?ANNO, map, any};
+raw_type(Name) ->
     {type, ?ANNO, Name, []}.
 
--spec t_atom_lit(atom()) -> ast().
-t_atom_lit(A) ->
-    {atom, ?ANNO, A}.
+%% The Erlang type of a Thrift base type.
+
+-spec base_erlang_type(atom()) -> ast().
+base_erlang_type(bool) ->
+    raw_type(boolean);
+base_erlang_type(B) when B =:= i8; B =:= i16; B =:= i32; B =:= i64 ->
+    raw_type(integer);
+base_erlang_type(double) ->
+    raw_type(float);
+base_erlang_type(S) when S =:= string; S =:= binary; S =:= uuid ->
+    raw_type(binary).
+
+%% A named type alias reference (`demo_value()'): sum unions surface in
+%% generated types as aliases, and specs reference them by name.
+
+-spec user_type(atom()) -> ast().
+user_type(Name) ->
+    {user_type, ?ANNO, Name, []}.
+
+-spec remote_type(module(), atom()) -> ast().
+remote_type(Module, Name) ->
+    Anno = ?ANNO,
+    {remote_type, Anno, [{atom, Anno, Module}, {atom, Anno, Name}, []]}.
+
+%% `Type | undefined' — the runtime value of every non-required field
+%% may be absent from the wire.
+
+-spec undefined_union(ast()) -> ast().
+undefined_union(Type) ->
+    Anno = ?ANNO,
+    {type, Anno, union, [Type, {atom, Anno, undefined}]}.
+
+%% Shared spec vocabulary: `Ok | ErrorArm', the `{ok, _}' arm built
+%% around `OkInner', and the `{error, term()}' arm.
+
+-spec ok_error_type(erl_anno:anno(), ast(), ast()) -> ast().
+ok_error_type(Anno, OkInner, ErrorArm) ->
+    {type, Anno, union, [
+        {type, Anno, tuple, [{atom, Anno, ok}, OkInner]},
+        ErrorArm
+    ]}.
+
+-spec error_term_type(erl_anno:anno()) -> ast().
+error_term_type(Anno) ->
+    {type, Anno, tuple, [{atom, Anno, error}, {type, Anno, term, []}]}.
+
+-spec fun_type([ast()], ast()) -> ast().
+fun_type(ParamTypes, RetType) ->
+    Anno = ?ANNO,
+    {type, Anno, 'fun', [{type, Anno, product, ParamTypes}, RetType]}.
+
+%% The spec shapes of the generated wire codecs: the exact (`:=`) and
+%% loose (`=>`) wire maps, the `{ok, Value}' answer, the `{error, _}'
+%% arm and the unions of a codec spec.
 
 -spec t_map_exact() -> ast().
 t_map_exact() ->
-    {type, ?ANNO, map, [{type, ?ANNO, map_field_exact, [t_atom(binary), t_atom(term)]}]}.
+    {type, ?ANNO, map, [{type, ?ANNO, map_field_exact, [raw_type(binary), term_type()]}]}.
 
 -spec t_map_loose() -> ast().
 t_map_loose() ->
-    {type, ?ANNO, map, [{type, ?ANNO, map_field_assoc, [t_atom(binary), t_atom(term)]}]}.
+    {type, ?ANNO, map, [{type, ?ANNO, map_field_assoc, [raw_type(binary), term_type()]}]}.
 
 -spec t_ok(ast()) -> ast().
 t_ok(Type) ->
@@ -625,15 +780,11 @@ t_ok(Type) ->
 
 -spec t_error() -> ast().
 t_error() ->
-    {type, ?ANNO, tuple, [{atom, ?ANNO, error}, t_atom(term)]}.
+    error_term_type(?ANNO).
 
 -spec t_union([ast()]) -> ast().
 t_union(Options) ->
     {type, ?ANNO, union, Options}.
-
--spec t_fun([ast()], ast()) -> ast().
-t_fun(Args, Ret) ->
-    fun_type(Args, Ret).
 
 -spec spec_form(atom(), arity(), [ast()]) -> {attribute, erl_anno:anno(), spec, term()}.
 spec_form(Name, Arity, Types) ->

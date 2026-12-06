@@ -55,11 +55,11 @@ Multiplexed (several services on one port, clients opt in with the
 Starts the server supervision tree.
 
 The options are validated and normalized before anything starts: an
-invalid map answers `{error, Reason}' — the strict option vocabulary of
-`thrift_runtime_options:server_options/1', e.g. `{unknown_option, Key}'
-or the protocol axis' own `{bad_protocol, Value}' — without registering
+invalid map answers `{error, Reason}` — the strict option vocabulary of
+`thrift_runtime_options:server_options/1`, e.g. `{unknown_option, Key}`
+or the protocol axis' own `{bad_protocol, Value}` — without registering
 the supervisor or binding a port. A failed init answers `{error,
-Reason}' only: the trapping around the start shields the caller from
+Reason}` only: the trapping around the start shields the caller from
 the failed supervisor's exit race, the same dance
 `thrift_runtime_client` does.
 """.
@@ -91,10 +91,10 @@ stop(Server) ->
 Stops the server, optionally draining first.
 
 The options normalize through `thrift_runtime_options:stop_options/1`:
-an invalid map answers `{error, Reason}' — an unknown key
-`{unknown_option, Key}', a bad drain value `{bad_option, {drain, Value,
-[non_neg_integer, infinity]}}', a non-map argument `{bad_option,
-{options, Value, [map]}}' — and the server keeps running untouched.
+an invalid map answers `{error, Reason}` — an unknown key
+`{unknown_option, Key}`, a bad drain value `{bad_option, {drain, Value,
+[non_neg_integer, infinity]}}`, a non-map argument `{bad_option,
+{options, Value, [map]}}` — and the server keeps running untouched.
 
 With `#{drain := Timeout}` the acceptor closes the listen socket, lets
 in-flight calls finish (up to `Timeout`; `infinity` allowed) and lets

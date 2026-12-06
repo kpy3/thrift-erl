@@ -43,11 +43,11 @@ keys (already the wire shape) or an Elixir-style tagged map
 Field atoms are only ever taken from generated definitions or minted
 from IDL-controlled field names — never from wire data.
 
-Generated `<mod>_types_repr' modules carry direct per-struct converters
-registered in their `repr_index/1': tuple-record `to_wire/2' and
-`from_wire/3' probe that index once per struct and then call the cached
+Generated `<mod>_types_repr` modules carry direct per-struct converters
+registered in their `repr_index/1`: tuple-record `to_wire/2` and
+`from_wire/3` probe that index once per struct and then call the cached
 functions with their literal field atoms, skipping the descriptor walk.
-Map-shaped `to_wire/2' keeps the descriptor's maps:from_list path, which
+Map-shaped `to_wire/2` keeps the descriptor's maps:from_list path, which
 is faster than the generated per-field map_put chain. Structs without a
 converter (sum unions, map-mode and native-mode structs, hand-written
 modules) have no repr module and keep the descriptor engine below.

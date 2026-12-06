@@ -14,135 +14,81 @@
 
 -module(thrift_generator_emitter_syntax).
 
--moduledoc """
-The erl_syntax helper layer the emitters build forms with: module
-headers, attributes, function forms, `-doc` attributes, literal terms
-and the rendering to source text.
+-compile({no_auto_import, [is_function/1]}).
 
-Everything here is pure and descriptor-free — no `#tg_*` records and no
-resolution context — so the core emitter and the service emitter share
-one vocabulary for building and printing abstract forms. Callback and
-spec attributes carry raw `erl_parse` type nodes (`erl_prettypr` cannot
-lay them), so those are rendered as raw forms (`erl_pp`), while
-everything else stays trees.
+-moduledoc """
+The source vocabulary the emitters share: module headers, attributes,
+comments, function forms, `-doc` attributes and the rendering of a
+module's items to source text.
+
+Everything here is a raw `erl_parse` abstract form built directly, or a
+`{text, _}` source fragment for what has no form at all (comments and
+preprocessor directives). `format/1` is the single renderer: forms go
+through `erl_pp`, text fragments pass through unchanged. A form whose
+print overshoots the budget re-renders at four columns under it and the
+render with fewer over-wide lines wins — erl_pp tests the width before
+appending trailing tokens, so an otherwise-fitting head can print past
+the budget. The node constructors the forms are built from —
+expressions, patterns, type nodes, literal terms — live in
+`thrift_generator_codec_ast`.
 """.
 
 -export([
-    abstract/1,
-    application/3,
     attribute/2,
-    base_erlang_type/1,
+    banner_comment/1,
+    code_forms/1,
     doc_false_form/0,
     doc_form/2,
-    error_term_type/1,
     export_form/1,
-    banner_comment/1,
+    export_type_form/1,
+    exports_forms/1,
+    expr/1,
     fn_clause/2,
     fn_form/2,
     format/1,
     function_atom/1,
-    fun_type/2,
     header/2,
-    map_field/2,
     moduledoc_form/1,
-    nowarn_unused_record_form/0,
     nowarn_missing_spec_form/0,
-    exports_forms/1,
-    export_type_form/1,
-    ok_error_type/3,
-    raw_type/1,
-    undefined_union/1,
-    remote_type/2,
-    section_form/1,
-    term_type/0,
-    user_type/1,
-    var_fun/0,
-    wildcard/0
+    nowarn_unused_record_form/0,
+    section_form/1
 ]).
 
--spec term_type() -> erl_syntax:syntaxTree().
-term_type() ->
-    {type, erl_anno:new(0), term, []}.
+-export_type([ast/0, item/0, items/0]).
 
-%% Shared spec vocabulary: `Ok | ErrorArm`, the `{error, term()}` arm,
-%% and the record type of a generated record tag.
+-include("thrift_generator_form.hrl").
 
--spec ok_error_type(erl_anno:anno(), erl_syntax:syntaxTree(), erl_syntax:syntaxTree()) ->
-    erl_syntax:syntaxTree().
-ok_error_type(Anno, OkInner, ErrorArm) ->
-    {type, Anno, union, [
-        {type, Anno, tuple, [{atom, Anno, ok}, OkInner]},
-        ErrorArm
-    ]}.
+%% The line budget of everything the renderer emits, the same as the
+%% erlfmt print width of the code around it: erl_pp lays the forms out
+%% at this width (its defaults print UTF-8 text as itself in literals —
+%% epp:default_encoding() is utf8), and the hand-wrapped `-doc'/
+%% `-moduledoc' strings wrap to the same column.
 
--spec error_term_type(erl_anno:anno()) -> erl_syntax:syntaxTree().
-error_term_type(Anno) ->
-    {type, Anno, tuple, [{atom, Anno, error}, {type, Anno, term, []}]}.
+-define(LINE_WIDTH, 120).
+-define(PRINT, [{linewidth, ?LINE_WIDTH}]).
 
-%% A named type alias reference (`demo_value()'): sum unions surface in
-%% generated types as aliases, and specs reference them by name.
+-type ast() :: thrift_generator_codec_ast:ast().
 
--spec user_type(atom()) -> erl_syntax:syntaxTree().
-user_type(Name) ->
-    {user_type, erl_anno:new(0), Name, []}.
+%% One entry of a module's item list handed to `format/1`: an abstract
+%% form, or a source fragment that has no form (comments, preprocessor
+%% directives).
 
-%% `Type | undefined' — the runtime value of every non-required field
-%% may be absent from the wire.
+-type item() :: erl_parse:abstract_form() | {text, binary()}.
 
--spec undefined_union(erl_syntax:syntaxTree()) -> erl_syntax:syntaxTree().
-undefined_union(Type) ->
-    Anno = erl_anno:new(0),
-    {type, Anno, union, [Type, {atom, Anno, undefined}]}.
+%% Emitters concatenate their item lists, so a list may nest further
+%% lists and empty ones.
 
--spec nowarn_unused_record_form() -> erl_syntax:syntaxTree().
-nowarn_unused_record_form() ->
-    erl_syntax:attribute(erl_syntax:atom(compile), [
-        erl_syntax:abstract([nowarn_unused_record])
-    ]).
+-type items() :: [item() | items()].
 
--spec nowarn_missing_spec_form() -> erl_syntax:syntaxTree().
-nowarn_missing_spec_form() ->
-    erl_syntax:attribute(erl_syntax:atom(compile), [
-        erl_syntax:abstract([nowarn_missing_spec])
-    ]).
+%%--------------------------------------------------------------------
+%% Module items
+%%--------------------------------------------------------------------
 
--spec base_erlang_type(atom()) -> erl_syntax:syntaxTree().
-base_erlang_type(bool) ->
-    raw_type(boolean);
-base_erlang_type(B) when B =:= i8; B =:= i16; B =:= i32; B =:= i64 ->
-    raw_type(integer);
-base_erlang_type(double) ->
-    raw_type(float);
-base_erlang_type(S) when S =:= string; S =:= binary; S =:= uuid ->
-    raw_type(binary).
-
--spec raw_type(atom()) -> erl_syntax:syntaxTree().
-raw_type(map) ->
-    {type, erl_anno:new(0), map, any};
-raw_type(Name) ->
-    {type, erl_anno:new(0), Name, []}.
-
--spec remote_type(module(), atom()) -> erl_syntax:syntaxTree().
-remote_type(Module, Name) ->
-    Anno = erl_anno:new(0),
-    {remote_type, Anno, [{atom, Anno, Module}, {atom, Anno, Name}, []]}.
-
--spec fun_type([erl_syntax:syntaxTree()], erl_syntax:syntaxTree()) -> erl_syntax:syntaxTree().
-fun_type(ParamTypes, RetType) ->
-    Anno = erl_anno:new(0),
-    {type, Anno, 'fun', [{type, Anno, product, ParamTypes}, RetType]}.
+%% The name of a generated function as the atom a form refers to it by.
 
 -spec function_atom(binary()) -> atom().
 function_atom(Name) ->
     binary_to_atom(Name, utf8).
-
-%%--------------------------------------------------------------------
-%% erl_syntax helpers
-%%--------------------------------------------------------------------
-
--spec var_fun() -> fun((string()) -> erl_syntax:syntaxTree()).
-var_fun() ->
-    fun erl_syntax:variable/1.
 
 %% The module header: the autogenerated banner (the generator
 %% application's version) plus the -module attribute. A plain
@@ -150,11 +96,11 @@ var_fun() ->
 %% modules carry no -moduledoc — the path in an attribute gave the
 %% parser nothing the comment doesn't.
 
--spec header(module(), binary()) -> erl_syntax:forms().
+-spec header(module(), binary()) -> items().
 header(ModuleName, SourcePath) ->
     [
         banner_comment(SourcePath),
-        erl_syntax:attribute(erl_syntax:atom(module), [erl_syntax:atom(ModuleName)]),
+        {attribute, ?ANNO, module, ModuleName},
         %% Generated code is exempt from the consumer's spec-coverage
         %% policy: projects compiling with warnings_as_errors (and
         %% warn_missing_spec) must be able to drop generated modules in
@@ -164,17 +110,15 @@ header(ModuleName, SourcePath) ->
 
 %% The banner comment of every generated file (.erl and .hrl alike).
 
--spec banner_comment(binary()) -> erl_syntax:syntaxTree().
+-spec banner_comment(binary()) -> item().
 banner_comment(SourcePath) ->
-    %% erl_pp prefixes every comment line with one `%': a bare `%'
-    %% content renders as `%%', matching the section dividers.
-    erl_syntax:comment([
-        "%",
-        "% Autogenerated by Thrift Generator (" ++ generator_vsn() ++ ")",
-        "%",
-        "% DO NOT EDIT UNLESS YOU ARE SURE THAT YOU KNOW WHAT YOU ARE DOING",
-        "%",
-        "% Generated from " ++ unicode:characters_to_list(SourcePath) ++ ". Do not edit."
+    comment([
+        "%%",
+        "%% Autogenerated by Thrift Generator (" ++ generator_vsn() ++ ")",
+        "%%",
+        "%% DO NOT EDIT UNLESS YOU ARE SURE THAT YOU KNOW WHAT YOU ARE DOING",
+        "%%",
+        "%% Generated from " ++ unicode:characters_to_list(SourcePath) ++ ". Do not edit."
     ]).
 
 %% The version of the running generator application (the escript packs
@@ -190,77 +134,72 @@ generator_vsn() ->
 
 %% The divider above every generated struct/union/exception/enum block:
 %% a source comment naming the IDL construct the following forms were
-%% generated from. The lines carry their own `%': prettypr prefixes
-%% each comment line with exactly one.
+%% generated from.
 
--spec section_form(string()) -> erl_syntax:syntaxTree().
+-spec section_form(string()) -> item().
 section_form(Label) ->
     Line = "---------------------------------------------------------------------",
-    erl_syntax:comment(["% " ++ Line, "% " ++ Label, "% " ++ Line]).
+    comment(["%% " ++ Line, "%% " ++ Label, "%% " ++ Line]).
+
+%% A comment with no form: its lines pass to the source verbatim.
+
+-spec comment([string()]) -> item().
+comment(Lines) ->
+    {text, unicode:characters_to_binary([[Line, $\n] || Line <- Lines])}.
 
 %% The -moduledoc of a generated module that has something real to say
 %% (the service handler/server/client contracts); types modules carry
 %% the story in their forms and get none.
 
--spec moduledoc_form(binary()) -> erl_syntax:forms().
+-spec moduledoc_form(binary()) -> items().
 moduledoc_form(Doc) ->
-    [
-        erl_syntax:attribute(erl_syntax:atom(moduledoc), [
-            erl_syntax:string(unicode:characters_to_list(Doc))
-        ])
-    ].
+    [{attribute, ?ANNO, moduledoc, unicode:characters_to_list(Doc)}].
 
-%% The attribute payload must be a term (tuples of {name, arity},
-%% record field tuples, descriptor data) or a syntax tree; both print
-%% as literal syntax.
+%% `-Name(Payload).' with the payload as the parser would hand it to the
+%% compiler: a bare atom for `-module'/`-behaviour', the option list for
+%% `-compile', a string or `false' for `-doc'/`-moduledoc', `{F, A}'
+%% pairs for the exports.
 
--spec attribute(atom(), term() | erl_syntax:syntaxTree()) -> erl_syntax:syntaxTree().
+-spec attribute(atom(), term()) -> item().
 attribute(Name, Payload) ->
-    erl_syntax:attribute(
-        erl_syntax:atom(Name),
-        [abstract(Payload)]
-    ).
+    {attribute, ?ANNO, Name, Payload}.
 
-%% -export() entries must be `arity_qualifier' trees — `abstract' tuples
-%% print the same but `revert_forms' rejects them.
+-spec nowarn_unused_record_form() -> item().
+nowarn_unused_record_form() ->
+    attribute(compile, [nowarn_unused_record]).
 
--spec export_form([{atom(), arity()}]) -> erl_syntax:syntaxTree().
+-spec nowarn_missing_spec_form() -> item().
+nowarn_missing_spec_form() ->
+    attribute(compile, [nowarn_missing_spec]).
+
+-spec export_form([{atom(), arity()}]) -> item().
 export_form(Entries) ->
-    qualifier_list_attribute(export, Entries).
+    attribute(export, Entries).
+
+-spec export_type_form([{atom(), arity()}]) -> item().
+export_type_form(Entries) ->
+    attribute(export_type, Entries).
 
 %% The forms of one -export() attribute — none when there is nothing to
-%% export (an empty attribute is noise, and a bare [] in a forms list
-%% breaks revert_forms).
+%% export (an empty attribute is noise).
 
--spec exports_forms([{atom(), arity()}]) -> erl_syntax:forms().
+-spec exports_forms([{atom(), arity()}]) -> items().
 exports_forms([]) ->
     [];
 exports_forms(Entries) ->
     [export_form(Entries)].
 
-%% -export_type() must be a raw erl_parse form: `erl_syntax:concrete'
-%% leaves `arity_qualifier' trees unfolded, and erl_prettypr crashes
-%% rendering the attribute from them (plain -export takes another path).
-
--spec export_type_form([{atom(), arity()}]) -> {attribute, erl_anno:anno(), export_type, [{atom(), arity()}]}.
-export_type_form(Entries) ->
-    {attribute, erl_anno:new(0), export_type, Entries}.
-
--spec qualifier_list_attribute(atom(), [{atom(), arity()}]) -> erl_syntax:syntaxTree().
-qualifier_list_attribute(Name, Entries) ->
-    erl_syntax:attribute(
-        erl_syntax:atom(Name),
-        [
-            erl_syntax:list([
-                erl_syntax:arity_qualifier(erl_syntax:atom(F), erl_syntax:integer(A))
-             || {F, A} <- Entries
-            ])
-        ]
-    ).
-
--spec fn_form(atom(), [erl_syntax:syntaxTree()]) -> erl_syntax:forms().
+-spec fn_form(atom(), [erl_parse:abstract_clause()]) -> items().
 fn_form(Name, Clauses) ->
-    [erl_syntax:function(erl_syntax:atom(Name), Clauses)].
+    [{function, ?ANNO, Name, clause_arity(Clauses), Clauses}].
+
+-spec clause_arity([ast()]) -> arity().
+clause_arity([{clause, _Anno, Patterns, _Guards, _Body} | _]) ->
+    length(Patterns).
+
+-spec fn_clause([ast()], ast()) -> erl_parse:abstract_clause().
+fn_clause(Patterns, Body) ->
+    thrift_generator_codec_ast:clause(Patterns, none, [Body]).
 
 %% The -doc attribute of a generated function: the definition's IDL doc
 %% comment (when it carries one) followed by the built-in explanation of
@@ -270,121 +209,90 @@ fn_form(Name, Clauses) ->
 %% indexes, `record_fields/1`) carry `-doc false` instead: they stay
 %% exported for the runtime but are hidden from the published docs.
 
--spec doc_form(binary() | undefined, binary()) -> erl_syntax:forms().
+-spec doc_form(binary() | undefined, binary()) -> items().
 doc_form(IdlDoc, BuiltIn) ->
     Text =
         case IdlDoc of
             undefined -> BuiltIn;
             Doc -> <<Doc/binary, "\n\n", BuiltIn/binary>>
         end,
-    [erl_syntax:attribute(erl_syntax:atom(doc), [erl_syntax:string(unicode:characters_to_list(Text))])].
+    [{attribute, ?ANNO, doc, unicode:characters_to_list(Text)}].
 
 %% The -doc attribute marking a generated function as internal: the
 %% function stays exported at the Erlang level (the runtime dispatches
 %% through it) but is hidden from shell_docs and ex_doc, which publish
 %% the normal and advanced facade instead.
 
--spec doc_false_form() -> erl_syntax:forms().
+-spec doc_false_form() -> items().
 doc_false_form() ->
-    [erl_syntax:attribute(erl_syntax:atom(doc), [erl_syntax:atom(false)])].
+    [attribute(doc, false)].
 
--spec fn_clause([erl_syntax:syntaxTree()], erl_syntax:syntaxTree()) -> erl_syntax:syntaxTree().
-fn_clause(Patterns, Body) ->
-    erl_syntax:clause(Patterns, none, [Body]).
+%%--------------------------------------------------------------------
+%% Rendering
+%%--------------------------------------------------------------------
 
-%% The catch-all pattern: the variable `_`, not the atom `'_'` (which
-%% `abstract/1` would build and which only matches itself).
+%% Single-line source of an expression, e.g. an hrl macro value: a huge
+%% linewidth keeps erl_pp from wrapping, so a `-define' stays on one
+%% line.
 
--spec wildcard() -> erl_syntax:syntaxTree().
-wildcard() ->
-    erl_syntax:variable("_").
-
-%% Binaries holding printable text print as `<<"text">>' at any depth —
-%% byte-list form would swamp the generated descriptors, and the stock
-%% `abstract/1' renders nested binaries as byte lists.
-
--spec abstract(term()) -> erl_syntax:syntaxTree().
-abstract(Term) when is_binary(Term) ->
-    case printable(Term) of
-        true ->
-            erl_syntax:binary([
-                erl_syntax:binary_field(erl_syntax:string(unicode:characters_to_list(Term, utf8)))
-            ]);
-        false ->
-            erl_syntax:abstract(Term)
-    end;
-abstract(Term) when is_tuple(Term) ->
-    erl_syntax:tuple([abstract(Element) || Element <- tuple_to_list(Term)]);
-abstract(Term) when is_list(Term) ->
-    erl_syntax:list([abstract(Element) || Element <- Term]);
-abstract(Term) when is_map(Term) ->
-    erl_syntax:map_expr([
-        erl_syntax:map_field_assoc(abstract(Key), abstract(Value))
-     || Key := Value <- Term
-    ]);
-abstract(Term) ->
-    erl_syntax:abstract(Term).
-
-%% Printable per the unicode range: UTF-8 text (Cyrillic doc strings,
-%% string constants) prints as `<<"текст">>', raw byte strings fall back
-%% to the byte-list form.
-
--spec printable(binary()) -> boolean().
-printable(Bin) ->
-    case unicode:characters_to_list(Bin, utf8) of
-        Chars when is_list(Chars) -> io_lib:printable_unicode_list(Chars);
-        _ -> false
-    end.
-
--spec map_field(atom(), erl_syntax:syntaxTree()) -> erl_syntax:syntaxTree().
-map_field(Key, Value) ->
-    erl_syntax:map_field_assoc(erl_syntax:atom(Key), Value).
-
--spec application(module(), atom(), [erl_syntax:syntaxTree()]) -> erl_syntax:syntaxTree().
-application(Module, Name, Args) ->
-    erl_syntax:application(
-        erl_syntax:module_qualifier(erl_syntax:atom(Module), erl_syntax:atom(Name)),
-        Args
+-spec expr(erl_parse:abstract_expr()) -> string().
+expr(Ast) ->
+    string:trim(
+        lists:flatten(erl_pp:expr(Ast, [{linewidth, 100000}])),
+        both,
+        "\n"
     ).
 
-%% Callback and spec attributes carry raw `erl_parse' type nodes
-%% (`erl_prettypr' cannot lay them), so those attributes are built and
-%% rendered as raw forms (`erl_pp'), while everything else stays trees.
+%% The forms of a module's item list in shape for `compile:forms`: the
+%% list is flat and the text fragments are gone.
 
-%% The rendered source line budget: erl_pp lays raw forms out at 80
-%% columns, and the `-doc'/`-moduledoc' strings are wrapped to the same
-%% width.
+-spec code_forms(items()) -> [erl_parse:abstract_form()].
+code_forms(Items) ->
+    [Form || Form <- flat(Items), not is_text(Form)].
 
--define(LINE_WIDTH, 80).
+-spec format(items()) -> binary().
+format(Items) ->
+    unicode:characters_to_binary(render(flat(Items))).
 
--spec format(erl_syntax:forms()) -> binary().
-format(Forms) ->
-    blank_around_comments(unicode:characters_to_binary(render([F || F <- Forms, F =/= []]))).
+-spec flat(items()) -> [item()].
+flat([]) ->
+    [];
+flat([List | Rest]) when is_list(List) ->
+    flat(List ++ Rest);
+flat([Item | Rest]) ->
+    [Item | flat(Rest)].
 
-%% Top-level forms come out separated by an empty line — definitions
-%% read as blocks — except where a form belongs to the one below it:
-%% `-spec'/`-callback' contracts and `-doc' comments sit flush with
-%% their definition, and comments get their spacing from
-%% blank_around_comments.
+%% An empty line separates every item from its neighbours — definitions
+%% read as blocks, a comment block stands off the code above and below —
+%% except where a form belongs to the one below it (`-spec'/`-callback'
+%% contracts, `-doc' attributes) or two comments form one block.
 
 render([]) ->
     [];
-render([F]) ->
-    [format_form(F)];
-render([F | Rest]) ->
-    [format_form(F) | render_from(F, Rest)].
+render([Item | Rest]) ->
+    [source(Item) | render_from(Item, Rest)].
 
-render_from(Prev, [F | Rest]) ->
-    case separated(F, Prev) of
-        true -> ["\n", format_form(F) | render_from(F, Rest)];
-        false -> [format_form(F) | render_from(F, Rest)]
-    end;
+render_from(Prev, [Item | Rest]) ->
+    [
+        [
+            case separated(Item, Prev) of
+                true -> "\n";
+                false -> ""
+            end,
+            source(Item)
+        ]
+        | render_from(Item, Rest)
+    ];
 render_from(_Prev, []) ->
     [].
 
-separated(F, Prev) ->
-    not (belongs_to_next(Prev) orelse is_comment(F) orelse is_comment(Prev)) andalso
-        (is_function_form(F) orelse contract_or_doc(F)).
+separated(Item, Prev) ->
+    case {is_comment(Prev), is_comment(Item)} of
+        {Same, Same} ->
+            not Same andalso not belongs_to_next(Prev) andalso (is_function(Item) orelse contract_or_doc(Item));
+        {_, _} ->
+            true
+    end.
 
 %% A `-spec'/`-callback' contract or a `-doc'/`-moduledoc' comment
 %% belongs to the form that follows it.
@@ -392,122 +300,79 @@ separated(F, Prev) ->
 belongs_to_next(Form) ->
     contract_or_doc(Form).
 
-is_comment(Form) ->
-    erl_syntax:is_tree(Form) andalso erl_syntax:type(Form) =:= comment.
-
-is_function_form(Form) ->
-    erl_syntax:is_tree(Form) andalso erl_syntax:type(Form) =:= function.
-
-contract_or_doc({attribute, _Anno, Name, _Payload}) ->
-    lists:member(Name, [doc, moduledoc, spec, callback]);
-contract_or_doc(Form) ->
-    case erl_syntax:is_tree(Form) andalso erl_syntax:type(Form) of
-        attribute ->
-            lists:member(attr_name(Form), [doc, moduledoc, spec, callback]);
-        _ ->
-            false
-    end.
-
-%% Every comment block in generated output (the banner, the section
-%% dividers) is a reading landmark: a blank line separates it from the
-%% code above and below. prettypr attaches comments flush to their form,
-%% so the spacing is applied to the formatted text.
-
--spec blank_around_comments(binary()) -> binary().
-blank_around_comments(Text) ->
-    Lines = binary:split(Text, <<"\n">>, [global]),
-    {Reversed, _} = lists:foldl(fun blank_line/2, {[], false}, Lines),
-    unicode:characters_to_binary(lists:join(<<"\n">>, lists:reverse(Reversed))).
-
--spec blank_line(binary(), {[binary()], boolean()}) -> {[binary()], boolean()}.
-blank_line(Line, {Acc, InComment}) ->
-    Comment = starts_with_percent(Line),
-    case {Comment, InComment} of
-        %% first line of a comment block: separate it from the code
-        %% above (unless the block opens the file)
-        {true, false} ->
-            {separated_above(Line, Acc), true};
-        %% last line of a comment block: separate it from the code below
-        {false, true} when Line =/= <<>> ->
-            {[Line, <<>> | Acc], false};
-        _ ->
-            {[Line | Acc], Comment}
-    end.
-
-%% The blank before a block must not stack onto blank lines already
-%% there (prettypr leaves none, but the raw-text hrl tail does); a
-%% comment block opening the file gets no leading blank.
-
--spec separated_above(binary(), [binary()]) -> [binary()].
-separated_above(Line, Acc) ->
-    case drop_trailing_blanks(Acc) of
-        [] -> [Line | Acc];
-        Acc1 -> [Line, <<>> | Acc1]
-    end.
-
--spec starts_with_percent(binary()) -> boolean().
-starts_with_percent(<<"%", _/binary>>) ->
+-spec is_text(item()) -> boolean().
+is_text({text, _Text}) ->
     true;
-starts_with_percent(_) ->
+is_text(_) ->
     false.
 
--spec drop_trailing_blanks([binary()]) -> [binary()].
-drop_trailing_blanks([<<>> | Rest]) ->
-    drop_trailing_blanks(Rest);
-drop_trailing_blanks(Acc) ->
-    Acc.
+-spec is_comment(item()) -> boolean().
+is_comment({text, <<"%", _/binary>>}) ->
+    true;
+is_comment(_) ->
+    false.
 
--spec format_form(erl_syntax:forms() | erl_syntax:syntaxTree()) -> string().
-format_form({raw_text, Text}) ->
-    unicode:characters_to_list(Text);
-format_form({tree, _, _, _} = Tree) ->
-    case doc_form_source(Tree) of
-        undefined -> [erl_prettypr:format(Tree), "\n"];
-        Source -> [Source, "\n"]
-    end;
-format_form(RawForm) ->
-    erl_pp:form(RawForm).
+-spec is_function(item()) -> boolean().
+is_function({function, _Anno, _Name, _Arity, _Clauses}) ->
+    true;
+is_function(_) ->
+    false.
 
-%% `-doc'/`-moduledoc' attributes carry string payloads, and
-%% erl_prettypr lays an over-long string out by cutting it wherever the
-%% column runs out — through the middle of `` `start_link/1' ''. Such
-%% attributes are rendered by hand instead: words wrapped to the line
-%% width, broken only at spaces, one string literal per line. The tree
-%% stays a plain string attribute, so `revert_forms' and the in-memory
-%% compile see the same doc every other tool does.
+-spec contract_or_doc(item()) -> boolean().
+contract_or_doc({attribute, _Anno, Name, _Payload}) ->
+    lists:member(Name, [doc, moduledoc, spec, callback]);
+contract_or_doc(_) ->
+    false.
 
-doc_form_source(Tree) ->
-    case erl_syntax:type(Tree) of
-        attribute ->
-            case attr_name(Tree) of
-                Name when Name =:= doc; Name =:= moduledoc ->
-                    case attr_string(Tree) of
-                        undefined -> undefined;
-                        String -> wrap_doc_attribute(Name, String)
-                    end;
-                _ ->
-                    undefined
-            end;
-        _ ->
-            undefined
+-spec source(item()) -> iodata().
+source({text, Text}) ->
+    Text;
+%% `-doc'/`-moduledoc' attributes carry string payloads, and erl_pp
+%% lays an over-long string out by cutting it wherever the column runs
+%% out — through the middle of `` `start_link/1' ''. Such attributes
+%% are rendered by hand instead: words wrapped to the line width, broken
+%% only at spaces, one string literal per line.
+source({attribute, _Anno, doc, String}) when is_list(String) ->
+    [wrap_doc_attribute(doc, String), "\n"];
+source({attribute, _Anno, moduledoc, String}) when is_list(String) ->
+    [wrap_doc_attribute(moduledoc, String), "\n"];
+source(Form) ->
+    Printed = unicode:characters_to_binary(erl_pp:form(Form, ?PRINT)),
+    case count_overwide(Printed) of
+        0 ->
+            Printed;
+        Overwide ->
+            refit(Form, Printed, Overwide)
     end.
 
-attr_name(Tree) ->
-    case erl_syntax:concrete(erl_syntax:attribute_name(Tree)) of
-        Name when is_atom(Name) -> Name;
-        _ -> none
+%% A form with an over-wide line re-renders at a narrower trial width and
+%% the render with fewer over-wide lines wins — a tie keeps the original.
+%% The trial width sits four under the budget: erl_pp tests the width
+%% before appending a sequence's trailing tokens (` ->', `).', `,'), so a
+%% line that fits without them can still reach ?LINE_WIDTH + 4 when
+%% printed at the budget, and ?LINE_WIDTH - 4 is the widest setting where
+%% nothing misjudged lands over it.
+
+-define(REFIT_WIDTH, ?LINE_WIDTH - 4).
+
+refit(Form, Printed, Overwide) ->
+    Trial = unicode:characters_to_binary(erl_pp:form(Form, [{linewidth, ?REFIT_WIDTH}])),
+    case count_overwide(Trial) < Overwide of
+        true ->
+            Trial;
+        false ->
+            Printed
     end.
 
-attr_string(Tree) ->
-    case erl_syntax:attribute_arguments(Tree) of
-        [Value] ->
-            case erl_syntax:concrete(Value) of
-                String when is_list(String) -> String;
-                _ -> undefined
-            end;
-        _ ->
-            undefined
-    end.
+count_overwide(Text) ->
+    length([
+        Line
+     || Line <- binary:split(Text, <<"\n">>, [global, trim]),
+        overwide(Line)
+    ]).
+
+overwide(Line) ->
+    string:length(Line) > ?LINE_WIDTH.
 
 wrap_doc_attribute(Name, String) ->
     Head = "-" ++ atom_to_list(Name) ++ "(\"",
@@ -525,9 +390,9 @@ close_attribute([Line | Rest]) ->
     [Line | close_attribute(Rest)].
 
 %% The chunks of one string literal, wrapped at word boundaries; the
-%% literals concatenate back to the original text — a space rides at
-%% the end of a chunk broken mid-paragraph, a `\n' escape at the end of
-%% a paragraph's last chunk.
+%% literals concatenate back to the original text — a space rides at the
+%% end of a chunk broken mid-paragraph, a `\n' escape at the end of a
+%% paragraph's last chunk.
 
 doc_chunks(String, Budget) ->
     Paragraphs = [escape_doc(P) || P <- string:split(String, "\n", all)],

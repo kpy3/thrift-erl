@@ -93,13 +93,17 @@ type_desc({resolved_ref, ModKey, Local, _}, Ctx) ->
         {enum, E} ->
             {enum, enum_desc(E)};
         {typedef, Type} ->
-            %% A typedef from another module (base.Timestamp and
-            %% friends) resolves in its own module's context, so
-            %% refs inside its body stay home.
-            type_desc(Type, Ctx#ectx{current = ModKey});
+            resolve_typedef_body(Type, ModKey, Ctx);
         error ->
             error({unresolved_type, ModKey, Local})
     end.
+
+%% A typedef from another module resolves in its own module's context, so
+%% refs inside its body stay home. The only place `type_desc/2` mutates
+%% `Ctx#ectx.current`; the argument names make that visible on grep.
+-spec resolve_typedef_body(resolved_thrift_type(), binary(), #ectx{}) -> desc().
+resolve_typedef_body(Type, ModKey, Ctx) ->
+    type_desc(Type, Ctx#ectx{current = ModKey}).
 
 %% The in-process set implementation carried in the descriptor. `list`
 %% (the default, and the shape hand-written descriptors keep using)
@@ -118,22 +122,49 @@ set_impl(Ann) ->
             list
     end.
 
+-spec find_struct(#tg_module{} | undefined, binary()) -> {struct, #tg_struct{}} | error.
+find_struct(undefined, _Name) ->
+    error;
+find_struct(Module, Name) ->
+    case [S || S <- Module#tg_module.structs, S#tg_struct.name =:= Name] of
+        [S | _] -> {struct, S};
+        [] -> error
+    end.
+
+-spec find_enum(#tg_module{} | undefined, binary()) -> {enum, #tg_enum{}} | error.
+find_enum(undefined, _Name) ->
+    error;
+find_enum(Module, Name) ->
+    case [E || E <- Module#tg_module.enums, E#tg_enum.name =:= Name] of
+        [E | _] -> {enum, E};
+        [] -> error
+    end.
+
+-spec find_typedef(#tg_module{} | undefined, binary()) -> {typedef, resolved_thrift_type()} | error.
+find_typedef(undefined, _Name) ->
+    error;
+find_typedef(Module, Name) ->
+    case [T || T <- Module#tg_module.typedefs, T#tg_typedef.name =:= Name] of
+        [#tg_typedef{type = Type} | _] -> {typedef, Type};
+        [] -> error
+    end.
+
 -spec find_def(#tg_module{} | undefined, binary()) ->
     {struct, #tg_struct{}} | {enum, #tg_enum{}} | {typedef, resolved_thrift_type()} | error.
 find_def(undefined, _Name) ->
     error;
 find_def(Module, Name) ->
-    case [S || S <- Module#tg_module.structs, S#tg_struct.name =:= Name] of
-        [S | _] ->
-            {struct, S};
-        [] ->
-            case [E || E <- Module#tg_module.enums, E#tg_enum.name =:= Name] of
-                [E | _] ->
-                    {enum, E};
-                [] ->
-                    case [T || T <- Module#tg_module.typedefs, T#tg_typedef.name =:= Name] of
-                        [#tg_typedef{type = Type} | _] -> {typedef, Type};
-                        [] -> error
+    case find_struct(Module, Name) of
+        {struct, _} = S ->
+            S;
+        error ->
+            case find_enum(Module, Name) of
+                {enum, _} = E ->
+                    E;
+                error ->
+                    case find_typedef(Module, Name) of
+                        {typedef, _} = T -> T;
+                        error -> error
                     end
             end
     end.
@@ -321,9 +352,9 @@ section_label(#tg_typedef{name = Name}) ->
 %% Erlang type mapping (specs and callbacks)
 %%--------------------------------------------------------------------
 
--spec erlang_type(resolved_thrift_type(), #ectx{}) -> erl_syntax:syntaxTree().
+-spec erlang_type(resolved_thrift_type(), #ectx{}) -> thrift_generator_codec_ast:ast().
 erlang_type({base, B, _}, _) ->
-    thrift_generator_emitter_syntax:base_erlang_type(B);
+    thrift_generator_codec_ast:base_erlang_type(B);
 erlang_type({list, T, _}, Ctx) ->
     list_type(T, Ctx);
 erlang_type({set, T, Ann}, Ctx) ->
@@ -370,7 +401,7 @@ erlang_type({resolved_ref, ModKey, Local, Ann}, Ctx) ->
             end
     end.
 
--spec list_type(resolved_thrift_type(), #ectx{}) -> erl_syntax:syntaxTree().
+-spec list_type(resolved_thrift_type(), #ectx{}) -> thrift_generator_codec_ast:ast().
 list_type(T, Ctx) ->
     {type, erl_anno:new(0), list, [erlang_type(T, Ctx)]}.
 
@@ -379,26 +410,26 @@ list_type(T, Ctx) ->
 %% too; native-mode structs declare no alias, unresolved refs stay
 %% term().
 
--spec local_ref_type(binary(), #ectx{}) -> erl_syntax:syntaxTree().
+-spec local_ref_type(binary(), #ectx{}) -> thrift_generator_codec_ast:ast().
 local_ref_type(Local, Ctx) ->
     Module = maps:get(Ctx#ectx.current, Ctx#ectx.modules),
     case def_alias(Module, Local) of
         {ok, Alias} ->
-            thrift_generator_emitter_syntax:user_type(Alias);
+            thrift_generator_codec_ast:user_type(Alias);
         error ->
-            thrift_generator_emitter_syntax:raw_type(term)
+            thrift_generator_codec_ast:raw_type(term)
     end.
 
--spec qualified_ref_type(module_key(), binary(), #ectx{}) -> erl_syntax:syntaxTree().
+-spec qualified_ref_type(module_key(), binary(), #ectx{}) -> thrift_generator_codec_ast:ast().
 qualified_ref_type(ModKey, Local, Ctx) ->
     Module = maps:get(ModKey, Ctx#ectx.modules, undefined),
     case def_alias(Module, Local) of
         {ok, Alias} ->
-            thrift_generator_emitter_syntax:remote_type(
+            thrift_generator_codec_ast:remote_type(
                 thrift_generator_names:types_module_atom(ModKey), Alias
             );
         error ->
-            thrift_generator_emitter_syntax:raw_type(term)
+            thrift_generator_codec_ast:raw_type(term)
     end.
 
 -spec def_alias(#tg_module{} | undefined, binary()) -> {ok, atom()} | error.

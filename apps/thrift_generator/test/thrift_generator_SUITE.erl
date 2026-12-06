@@ -53,7 +53,9 @@
     required_decode_order_many/1,
     empty_union_no_dead_code/1,
     json_fast_path_helpers/1,
+    json_decode_heads_and_line_width/1,
     repr_direct_converters/1,
+    repr_cross_module_wrappers/1,
     onepass_cells_exist/1,
     repr_native_binary_encoders/1,
     repr_native_binary_decoders/1,
@@ -108,7 +110,9 @@ all() ->
         required_decode_order_many,
         empty_union_no_dead_code,
         json_fast_path_helpers,
+        json_decode_heads_and_line_width,
         repr_direct_converters,
+        repr_cross_module_wrappers,
         onepass_cells_exist,
         repr_native_binary_encoders,
         repr_native_binary_decoders,
@@ -728,7 +732,7 @@ empty_union_no_dead_code(Config) ->
 %% accumulation: plain string runs return a binary:part slice (the
 %% legacy cons loop only runs past the first escape), number tokens come
 %% back as slices with a float flag, and json_escape returns plain
-%% binaries untouched. (The pins match erl_prettypr's concrete layout.)
+%% binaries untouched. (The pins match erl_pp's concrete layout.)
 
 json_fast_path_helpers(Config) ->
     Path = write_snippet(
@@ -760,12 +764,123 @@ json_fast_path_helpers(Config) ->
     ?assertEqual(nomatch, re:run(Src, <<"json_float_marker">>, [])),
     ok.
 
+%% The JSON struct and container decoders share the module-wide head
+%% helpers (`json_field_head/1`, `json_seq_head/2`, `json_map_head/3`):
+%% the per-struct dispatch runs from the shallow fields loop, the
+%% list/set/map decoders are a short head call plus their own loop, and
+%% the client wrappers run the call in steps. (The pins match erl_pp's
+%% concrete layout; the corpus-wide line-width accounting lives in the
+%% performance harness, the client module alone is pinned here to the
+%% 120-column budget.)
+
+json_decode_heads_and_line_width(Config) ->
+    Path = write_snippet(
+        Config,
+        "longlines.thrift",
+        <<
+            "namespace erl longlines\n"
+            "struct VeryLongNameForLinePinning {\n"
+            "  1: optional list<map<i32, set<string>>> deep,\n"
+            "  2: optional map<string, VeryLongNameForLinePinning> index\n"
+            "}\n"
+            "service LongLineService {\n"
+            "  VeryLongNameForLinePinning fetch(1: i32 id, 2: string name,\n"
+            "                                  3: VeryLongNameForLinePinning payload),\n"
+            "  oneway void store(1: VeryLongNameForLinePinning payload)\n"
+            "}\n"
+        >>
+    ),
+    {ok, Loaded} = thrift_generator_loader:load(Path),
+    {ok, Model} = thrift_generator_semantic:analyze(Loaded),
+    Sources = thrift_generator_emitter:sources(Model),
+    [#{source := TypesSrc}] = [S || S = #{module := M} <- Sources, M =:= longlines_types],
+    [#{source := ClientSrc}] = [
+        S
+     || S = #{module := M} <- Sources, M =:= longlines_long_line_service_client
+    ],
+    [#{source := ReprSrc}] = [S || S = #{module := M} <- Sources, M =:= longlines_types_repr],
+    %% one shared decode head per module: the fields loop and the
+    %% container decoders call it instead of nesting cases six deep
+    Count = fun(Needle, Bin) -> length(binary:matches(Bin, Needle)) end,
+    ?assertEqual(1, Count(<<"\njson_field_head(Bin) ->">>, TypesSrc)),
+    ?assertEqual(1, Count(<<"\njson_seq_head(Bin, Tag) ->">>, TypesSrc)),
+    ?assertEqual(1, Count(<<"\njson_map_head(Bin, KeyTag, ValTag) ->">>, TypesSrc)),
+    Struct = <<"longlines_very_long_name_for_line_pinning">>,
+    %% the per-struct dispatch exists; the six-cases-deep
+    %% decode_<struct>_json_field/3 is gone
+    ?assertMatch(
+        {match, _},
+        re:run(TypesSrc, <<"decode_", Struct/binary, "_json_field_value\\(">>, [])
+    ),
+    ?assertEqual(nomatch, re:run(TypesSrc, <<"decode_", Struct/binary, "_json_field\\(">>, [])),
+    %% client wrappers run the call in steps: the wire arguments and the
+    %% reply/exception descriptors as matches, then the bridge call, then
+    %% the reply conversion on the bound terms
+    ?assertMatch(
+        {match, _},
+        re:run(ClientSrc, <<"Args\\s*=\\s*thrift_runtime_rpc:args_to_wire\\(">>, [])
+    ),
+    ?assertMatch({match, _}, re:run(ClientSrc, <<"ReplyDesc\\s*=\\s*\\{struct">>, [])),
+    ?assertMatch({match, _}, re:run(ClientSrc, <<"Reply\\s*=\\s*thrift_runtime_client:call\\(">>, [])),
+    ?assertMatch(
+        {match, _},
+        re:run(ClientSrc, <<"call_result_from_wire\\(ReplyDesc, ExceptionsDesc, Reply\\)">>, [])
+    ),
+    ?assertMatch(
+        {match, _},
+        re:run(ClientSrc, <<"thrift_runtime_client:oneway\\(Client, <<\"store\">>, Args, Timeout\\)">>, [])
+    ),
+    %% every client, types and repr code line fits the 120-column budget —
+    %% the stepwise client shape, the renderer's over-wide-form refit and
+    %% the repr module's named per-type converters (a struct reference
+    %% becomes `to_wire_ref_<name>', every container becomes
+    %% `to_wire_conv_<N>' whose body is one shallow expression) remove the
+    %% nesting-driven overshoots; comments are exempt (the banner names
+    %% the environment-dependent IDL path)
+    ?assertEqual(
+        [],
+        [Line || Line <- binary:split(ClientSrc, <<"\n">>, [global]), wide_line(Line)]
+    ),
+    ?assertEqual(
+        [],
+        [Line || Line <- binary:split(TypesSrc, <<"\n">>, [global]), wide_line(Line)]
+    ),
+    ?assertEqual(
+        [],
+        [Line || Line <- binary:split(ReprSrc, <<"\n">>, [global]), wide_line(Line)]
+    ),
+    %% the self reference goes through a named wrapper around the runtime
+    %% entry, the two container chains through numbered converters with a
+    %% named map fold each
+    ?assertEqual(
+        1,
+        Count(<<"\nto_wire_ref_very_long_name_for_line_pinning(Value) ->">>, ReprSrc)
+    ),
+    ?assertEqual(
+        1,
+        Count(<<"\nfrom_wire_ref_very_long_name_for_line_pinning(Repr, Value) ->">>, ReprSrc)
+    ),
+    ?assertEqual(2, Count(<<"maps:fold(fun to_wire_conv_">>, ReprSrc)),
+    ?assertEqual(2, Count(<<"_fold(Repr, K0, E0, Acc0) ->">>, ReprSrc)),
+    Results = thrift_generator_emitter:compile_sources(Model),
+    ?assertMatch([{ok, _, _} | _], Results),
+    ?assertNot(
+        lists:any(
+            fun
+                ({error, _}) -> true;
+                (_) -> false
+            end,
+            Results
+        )
+    ),
+    ok.
+
 %% Direct representation converters: record-mode structs emit
 %% `repr_to_wire_<name>` / `repr_from_wire_<name>` with literal field
 %% atoms and binary names, registered in a `repr_index/1` the runtime
 %% probes instead of walking descriptors. Behavior must match the
 %% descriptor engine exactly, including the binary-key-first lookup and
-%% the error terms. (The pins match erl_prettypr's concrete layout.)
+%% the error terms. (The pins match erl_pp's concrete layout.)
 
 repr_direct_converters(Config) ->
     Path = write_snippet(
@@ -797,6 +912,11 @@ repr_direct_converters(Config) ->
     ?assertMatch({match, _}, re:run(Src, <<"repr_to_wire_outer\\(">>, [])),
     ?assertMatch({match, _}, re:run(Src, <<"repr_from_wire_outer\\(">>, [])),
     ?assertMatch({match, _}, re:run(Src, <<"repr_to_wire_inner\\(">>, [])),
+    %% the nested struct references call their named wrapper (same-module
+    %% references keep the short name), containers their numbered converters
+    ?assertMatch({match, _}, re:run(Src, <<"to_wire_ref_inner\\(V3\\)">>, [])),
+    ?assertMatch({match, _}, re:run(Src, <<"to_wire_conv_1\\(V4\\)">>, [])),
+    ?assertMatch({match, _}, re:run(Src, <<"to_wire_ref_inner\\(E0\\)">>, [])),
     Compiled = thrift_generator_emitter:compile_sources(Model),
     lists:foreach(
         fun({ok, Name, Beam}) ->
@@ -877,6 +997,64 @@ repr_direct_converters(Config) ->
     _ = persistent_term:erase(CacheKey),
     ok.
 
+%% A struct reference across modules converts through a wrapper whose
+%% name carries the defining module (`to_wire_ref_<name>_of_<module>'),
+%% and the container over it through a numbered converter — the emitted
+%% shapes stay inside the line budget whatever the nesting. The runtime
+%% behaviour is the public entry point's, so a cross-module nested value
+%% converts exactly like any other.
+
+repr_cross_module_wrappers(Config) ->
+    _ = write_snippet(
+        Config,
+        "repr_ref_included.thrift",
+        <<"namespace erl included\nstruct Inner { 1: required string s }\n">>
+    ),
+    Root = write_snippet(
+        Config,
+        "repr_ref_root.thrift",
+        <<
+            "include \"repr_ref_included.thrift\"\n"
+            "namespace erl root\n"
+            "struct Outer { 1: optional list<included.Inner> inners }\n"
+            "service Api { void f() }\n"
+        >>
+    ),
+    {ok, Loaded} = thrift_generator_loader:load(Root),
+    {ok, Model} = thrift_generator_semantic:analyze(Loaded),
+    Sources = thrift_generator_emitter:sources(Model),
+    [#{source := ReprSrc}] = [S || S = #{module := M} <- Sources, M =:= root_types_repr],
+    ?assertMatch({match, _}, re:run(ReprSrc, <<"to_wire_ref_inner_of_included_types\\(">>, [])),
+    ?assertMatch({match, _}, re:run(ReprSrc, <<"from_wire_ref_inner_of_included_types\\(">>, [])),
+    ?assertMatch({match, _}, re:run(ReprSrc, <<"to_wire_ref_inner_of_included_types\\(E0\\)">>, [])),
+    Compiled = thrift_generator_emitter:compile_sources(Model),
+    lists:foreach(
+        fun({ok, Name, Beam}) ->
+            {module, Name} = code:load_binary(Name, atom_to_list(Name) ++ ".erl", Beam)
+        end,
+        Compiled
+    ),
+    lists:foreach(
+        fun(TypesMod) ->
+            _ = persistent_term:erase({thrift_runtime_record, repr_mfa, TypesMod})
+        end,
+        [root_types, included_types]
+    ),
+    Outer = {struct, {ref, root_types, <<"Outer">>}},
+    Wire = #{<<"inners">> => [#{<<"s">> => <<"x">>}]},
+    ?assertEqual(Wire, thrift_runtime_record:to_wire(Outer, {root_outer, [{included_inner, <<"x">>}]})),
+    ?assertEqual(
+        {root_outer, [{included_inner, <<"x">>}]},
+        thrift_runtime_record:from_wire(Outer, Wire, record)
+    ),
+    lists:foreach(
+        fun(TypesMod) ->
+            _ = persistent_term:erase({thrift_runtime_record, repr_mfa, TypesMod})
+        end,
+        [root_types, included_types]
+    ),
+    ok.
+
 %% The flat accumulator chain in repr_to_wire/repr_from_wire MUST stay
 %% flat: embedding it into case branches doubles the form tree per
 %% field, and a 100-field struct hangs the compiler. This case keeps a
@@ -910,7 +1088,7 @@ repr_wide_struct(Config) ->
 %% Compact enum encode: the zigzag-varint of an enum value the
 %% generator knows is computed at emission and emitted as a byte
 %% literal, not recomputed per call. zigzag(1) = 2, zigzag(-2) = 3.
-%% (The pins match erl_prettypr's concrete layout.)
+%% (The pins match erl_pp's concrete layout.)
 
 compact_enum_literals(Config) ->
     Path = write_snippet(
@@ -1739,7 +1917,10 @@ utf8_doc_and_const(Config) ->
     %% (the direct codec functions are internal, the facade module-level)
     #{source := Src, hrl := Hrl} = hd(thrift_generator_emitter:sources(Model)),
     ?assertMatch({_, _}, binary:match(Hrl, <<"% Значение в JSON"/utf8>>)),
-    ?assertMatch({_, _}, binary:match(Src, <<"demo_greeting() -> <<\"привет\">>."/utf8>>)),
+    ?assertMatch(
+        {match, _},
+        re:run(Src, <<"demo_greeting\\(\\) ->\\s+<<\"привет\">>\\."/utf8>>, [unicode])
+    ),
     ok.
 
 %% A file that is not valid UTF-8 is a clean error, not a cryptic
@@ -2635,6 +2816,14 @@ write_nested_snippet(Config, RelativePath, Content) ->
     ok = filelib:ensure_dir(Path),
     ok = file:write_file(Path, Content),
     Path.
+
+%% The generated code keeps erlfmt's 120-column budget; comments are
+%% exempt (their banner names the IDL path).
+
+wide_line(<<"%%", _/binary>>) ->
+    false;
+wide_line(Line) ->
+    byte_size(Line) > 120.
 
 is_payload(Node, RecordSample) ->
     element(1, Node#thrift_generator_node.payload) =:= element(1, RecordSample).

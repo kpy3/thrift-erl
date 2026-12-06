@@ -127,21 +127,32 @@ sets without `erl.set`, and `typedef_type` (`alias`, the default, or
 file-wide namespace default (`erl.set`, `erl.union_type` on the
 namespace header) overrides the option for its file.
 """.
--spec analyze([#tg_loaded{}], generate_semantic_opts()) ->
-    {ok, #tg_model{}} | {error, [sem_error()]}.
-analyze(Loaded, Opts) ->
-    Ctx0 = #ctx{
-        all_defs = index_defs(Loaded, fun def_kind/1),
-        include_modules = include_module_index(Loaded),
-        all_const_values = index_defs(Loaded, fun const_value_of/1),
-        all_enum_members = index_enum_members(Loaded, Opts),
-        all_typedefs = index_defs(Loaded, fun typedef_type_of/1),
+-spec init_ctx(generate_semantic_opts()) -> #ctx{}.
+init_ctx(Opts) ->
+    #ctx{
+        all_defs = #{},
+        include_modules = #{},
+        all_const_values = #{},
+        all_enum_members = #{},
+        all_typedefs = #{},
         repr_default = maps:get(repr, Opts, record),
         union_default = maps:get(union_type, Opts, record),
         set_default = maps:get(set, Opts, list),
         typedef_default = maps:get(typedef_type, Opts, alias),
         enum_case_default = maps:get(enum_case, Opts, preserve),
         analyzed = #{}
+    }.
+
+-spec analyze([#tg_loaded{}], generate_semantic_opts()) ->
+    {ok, #tg_model{}} | {error, [sem_error()]}.
+analyze(Loaded, Opts) ->
+    Ctx0 = init_ctx(Opts),
+    Ctx1 = Ctx0#ctx{
+        all_defs = index_defs(Loaded, fun def_kind/1),
+        include_modules = include_module_index(Loaded),
+        all_const_values = index_defs(Loaded, fun const_value_of/1),
+        all_enum_members = index_enum_members(Loaded, Opts),
+        all_typedefs = index_defs(Loaded, fun typedef_type_of/1)
     },
     Ctx =
         lists:foldl(
@@ -153,7 +164,7 @@ analyze(Loaded, Opts) ->
                 %% analyzing later modules.
                 C2#ctx{analyzed = (C2#ctx.analyzed)#{L#tg_loaded.name => Module}}
             end,
-            Ctx0,
+            Ctx1,
             lists:reverse(Loaded)
         ),
     case Ctx#ctx.errors of

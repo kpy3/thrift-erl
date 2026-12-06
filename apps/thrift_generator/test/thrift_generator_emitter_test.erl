@@ -35,6 +35,7 @@
     handler_callbacks_test/0,
     client_start_unlinked_test/0,
     source_is_readable_text_test/0,
+    render_line_width_refit_test/0,
     types_hrl_content_test/0,
     schema_codec_api_test/0,
     facade_decode_no_merge_source_test/0,
@@ -252,11 +253,11 @@ client_start_unlinked_test() ->
     ?assertMatch({match, _}, re:run(ClientSrc, <<"-export\\(\\[[^\\]]*start/1,[^\\]]*start_link/1">>)),
     ?assertMatch(
         {match, _},
-        re:run(ClientSrc, <<"start\\(Opts\\) ->\\n    thrift_runtime_client:start\\(Opts#\\{service =>\\n">>)
+        re:run(ClientSrc, <<"start\\(Opts\\) ->\\s+thrift_runtime_client:start\\(Opts#\\{service =>">>)
     ),
     ?assertMatch(
         nomatch,
-        re:run(ClientSrc, <<"start\\(Opts\\) ->\\n    thrift_runtime_client:start_link">>)
+        re:run(ClientSrc, <<"start\\(Opts\\) ->\\s+thrift_runtime_client:start_link">>)
     ),
     ok.
 
@@ -268,7 +269,7 @@ source_is_readable_text_test() ->
     ClientSrc = entry_source(t_svc_client, Sources),
     ?assertMatch(
         {match, _},
-        re:run(ClientSrc, <<"area\\(Client, P1, P2\\) -> area\\(Client, P1, P2, 5000\\).">>)
+        re:run(ClientSrc, <<"area\\(Client, P1, P2\\) ->\\s+area\\(Client, P1, P2, 5000\\)\\.">>)
     ),
     TypesSrc = entry_source(t_types, Sources),
     ?assertMatch(
@@ -281,6 +282,34 @@ source_is_readable_text_test() ->
         re:run(TypesSrc, <<"-export_type\\(\\['Inner'/0,'Outer'/0,'Failed'/0,'Color'/0\\]\\)\\.">>)
     ),
     ?assertMatch({match, _}, re:run(TypesSrc, <<"struct_info\\(<<\"Outer\">>\\)">>)),
+    ok.
+
+%% The renderer's over-wide-form refit: erl_pp tests the width before
+%% appending a sequence's trailing tokens, so a guardless clause head of
+%% 117..120 columns prints whole at the budget and the ` ->` lands at
+%% 121..124. Such a form re-renders at budget - 4, the arguments break to
+%% their own hanging line, and the render with fewer over-wide lines
+%% wins. (Heads whose unbreakable name alone dictates a deeper hanging
+%% indent are not helped — the deep repr converter folds stay as they
+%% are, pinned by the module-level width assertions of the suite's
+%% longlines case.)
+
+render_line_width_refit_test() ->
+    A = 0,
+    V = fun(N) -> {var, A, N} end,
+    %% 9 + Pad + 22 atom characters + "(Bin, _Req)" = a 118-column head
+    Pad = 76,
+    Name = list_to_atom("decode_x_" ++ lists:duplicate(Pad, $m) ++ "_params_compact_fields"),
+    Form =
+        {function, A, Name, 2, [
+            {clause, A, [V('Bin'), V('_Req')], [], [V('Bin')]}
+        ]},
+    Text = thrift_generator_emitter_syntax:format([Form]),
+    Lines = [Line || Line <- binary:split(Text, <<"\n">>, [global, trim]), Line =/= <<>>],
+    ?assertEqual([], [Line || Line <- Lines, byte_size(Line) > 120]),
+    %% the head's arguments moved to their own continuation line: the
+    %% re-wrapped form is head fragment, arguments, body
+    ?assertEqual(3, length(Lines)),
     ok.
 
 types_hrl_content_test() ->
@@ -936,7 +965,7 @@ namespace_set_default_test() ->
     ?assertEqual([1, 2], Ords),
 
     %% the hrl and the inline record wrap the record default in the
-    %% impl constructor (the hrl also names the impl type); erl_prettypr
+    %% impl constructor (the hrl also names the impl type); erl_pp
     %% folds long record fields across lines, so match on
     %% whitespace-normalised text
     Sources = thrift_generator_emitter:sources(Model),

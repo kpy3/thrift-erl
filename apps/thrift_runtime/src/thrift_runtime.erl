@@ -324,12 +324,12 @@ repr_supported(Repr) ->
 Reshapes a typed value (record, struct-map or native record, nested
 structures included) into `Repr`, without encoding bytes.
 
-`Desc` is the value's type descriptor — a `thrift_runtime_protocol:
-type_desc/0` tuple; the value itself needs no identity of its own — a
-plain map converts like a struct-map without the `__struct__` key. The
-`record` representation of a map-representation or
-native-representation struct answers `{error, {no_record, Tag}}` —
-there is no record to produce.
+`Desc` is the value's type descriptor — a
+`t:thrift_runtime_protocol:type_desc/0` tuple; the value itself needs
+no identity of its own — a plain map converts like a struct-map without
+the `__struct__` key. The `record` representation of a
+map-representation or native-representation struct answers
+`{error, {no_record, Tag}}` — there is no record to produce.
 
 A non-descriptor first argument is a programming error, not a data
 condition: the call crashes. In particular the removed tag-index map

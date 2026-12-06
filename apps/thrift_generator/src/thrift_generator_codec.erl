@@ -45,10 +45,8 @@ private `enc_*/dec_*` helpers named after the
 rendered element type; enum members are inlined as case clauses at
 every use site.
 
-Forms are built as raw `erl_parse` trees — patterns, binary segment
-options and guards have no convenient `erl_syntax` constructors — so
-`erl_pp` renders them; doc and spec attributes stay syntax trees like
-everywhere else in the emitter.
+Forms are raw `erl_parse` trees like everywhere else in the generator;
+`thrift_generator_emitter_syntax:format/1` renders them.
 """.
 
 -export([module_forms/1, repr_encode_export_entries/1]).
@@ -81,6 +79,7 @@ everywhere else in the emitter.
     mismatch_fn_tail/0,
     more_tail/0,
     other_tail/0,
+    ok_steps/2,
     'case'/2,
     lc/2,
     map_exact/2,
@@ -89,18 +88,12 @@ everywhere else in the emitter.
     bin_seg/3,
     bin_pat/1,
     bin_lit/1,
-    list_lit/1,
-    cons/2,
-    nil/0,
     err_encode/1,
     mismatch/1,
-    at/1,
     name_lit/1,
     ok_t/1,
     ok3/2,
-    err_encode/1,
     err_decode/1,
-    mismatch/1,
     atom_concat/2,
     encode_entry_clause/1,
     encode_error_clause/0,
@@ -110,7 +103,6 @@ everywhere else in the emitter.
     required_bit/2,
     full_mask/1,
     missing_names/2,
-    key_filter/3,
     enum_from_clauses/3,
     integer_guard/2,
     sequence_encoder_form/3,
@@ -118,18 +110,17 @@ everywhere else in the emitter.
     sequence_decode_elements_form/3,
     map_decode_pairs_form/5,
     base_field_clauses/5,
-    t_atom/1,
-    t_atom_lit/1,
+    raw_type/1,
     t_map_exact/0,
     t_map_loose/0,
     t_ok/1,
     t_error/0,
     t_union/1,
-    t_fun/2,
+    fun_type/2,
     spec_form/3
 ]).
 
--define(ANNO, erl_anno:new(0)).
+-include("thrift_generator_form.hrl").
 
 %% Parameter bundles for the repr emission helpers: passing the chain
 %% context as one record keeps arities under the lint ceiling.
@@ -150,17 +141,14 @@ everywhere else in the emitter.
 
 -type wire_type() :: thrift_generator_codec_common:wire_type().
 
-%% A raw `erl_parse' tree (stdlib exports no type for them); the doc and
-%% spec attributes and the returned form list stay syntax trees.
-
--type ast() :: tuple().
+-type ast() :: thrift_generator_codec_ast:ast().
 
 %%--------------------------------------------------------------------
 %% Module assembly
 %%--------------------------------------------------------------------
 
 -doc "Every wire-codec form of the module: per-struct encode/decode functions, container helpers, `binary_codec/1`.".
--spec module_forms(#tg_codec_plan{}) -> erl_syntax:forms().
+-spec module_forms(#tg_codec_plan{}) -> thrift_generator_emitter_syntax:items().
 module_forms(Plan) ->
     %% The synthetic RPC codecs go last: the hooks in service_info reach
     %% them directly, and keeping the declared structs' code layout
@@ -174,7 +162,7 @@ module_forms(Plan) ->
         repr_decode_forms(Plan#tg_codec_plan.declared, Plan, Enums).
 
 -spec struct_blocks([#tg_codec_struct{}], binary(), #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 struct_blocks(Entries, Label, Plan, Enums) ->
     lists:append([
         [
@@ -205,7 +193,7 @@ dec_name(T, Enums) ->
 %%--------------------------------------------------------------------
 
 -spec struct_forms(#tg_codec_struct{}, #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 struct_forms(CS, Plan, Enums) ->
     S = CS#tg_codec_struct.struct,
     {Encode, Decode} = thrift_generator_codec_plan:codec_pair(wire, S#tg_struct.name, Plan),
@@ -217,7 +205,7 @@ struct_forms(CS, Plan, Enums) ->
 %% difference-list shape the generic engine's encode_fields_c walks.
 
 -spec encode_forms(#tg_struct{}, atom(), [wire_type()], #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 encode_forms(S, Encode, FieldTypes, Plan, Enums) ->
     Chain = atom_concat(Encode, <<"_fields">>),
     %% The checks hand off to the FIRST chain function; with no fields
@@ -234,7 +222,7 @@ encode_forms(S, Encode, FieldTypes, Plan, Enums) ->
         end,
     thrift_generator_emitter_syntax:doc_false_form() ++
         [
-            spec_form(Encode, 1, [t_fun([t_map_exact()], t_union([t_ok(t_atom(iodata)), t_error()]))]),
+            spec_form(Encode, 1, [fun_type([t_map_exact()], t_union([t_ok(raw_type(iodata)), t_error()]))]),
             {function, ?ANNO, Encode, 1, [encode_entry_clause(CheckBody), encode_error_clause()]}
         ] ++
         %% An empty union's check never hands off to the chain — emitting
@@ -252,7 +240,7 @@ encode_forms(S, Encode, FieldTypes, Plan, Enums) ->
 -spec chain_forms(
     atom(), [{#tg_field{}, wire_type()}], #tg_codec_plan{}, thrift_generator_codec_common:registry(), pos_integer()
 ) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 chain_forms(Chain, [], _Plan, _Enums, _N) ->
     %% Zero fields: the chain name itself is the terminator.
     [{function, ?ANNO, Chain, 1, [clause([v("_Value")], none, [ok_t(list_lit([i(0)]))])]}];
@@ -265,7 +253,7 @@ chain_forms(Chain, Fields, Plan, Enums, 1) when Fields =/= [] ->
 -spec chain_fns(
     atom(), [{#tg_field{}, wire_type()}], #tg_codec_plan{}, thrift_generator_codec_common:registry(), pos_integer()
 ) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 chain_fns(_Chain, [], _Plan, _Enums, _N) ->
     [];
 chain_fns(Chain, [{F, T}], Plan, Enums, N) ->
@@ -285,15 +273,13 @@ chain_fn(Chain, N, F, T, Next, Plan, Enums) ->
     Body =
         'case'(v("Value"), [
             clause([map_exact(name_lit(F#tg_field.name), v("V"))], none, [
-                'case'(encode_wire_expr(T, v("V"), Plan, Enums, ""), [
-                    clause([tuple_t([at(ok), v("E")])], none, [
-                        'case'(Next, [
-                            ok_bind_clause(v("Rest"), ok_t(cons(list_lit([Header, v("E")]), v("Rest")))),
-                            error_clause()
-                        ])
-                    ]),
-                    error_clause()
-                ])
+                ok_steps(
+                    [
+                        {encode_wire_expr(T, v("V"), Plan, Enums, ""), ["E"], [error_clause()]},
+                        {Next, ["Rest"], [error_clause()]}
+                    ],
+                    ok_t(cons(list_lit([Header, v("E")]), v("Rest")))
+                )
             ]),
             clause([v("_")], none, [Next])
         ]),
@@ -343,7 +329,7 @@ chain_fn_name(Chain, N) ->
 %%--------------------------------------------------------------------
 
 -spec decode_forms(#tg_struct{}, atom(), [wire_type()], #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 decode_forms(S, Decode, FieldTypes, Plan, Enums) ->
     Fields = S#tg_struct.fields,
     FieldsName = atom_concat(Decode, <<"_fields">>),
@@ -351,11 +337,11 @@ decode_forms(S, Decode, FieldTypes, Plan, Enums) ->
     thrift_generator_emitter_syntax:doc_false_form() ++
         [
             spec_form(Decode, 1, [
-                t_fun(
-                    [t_atom(binary)],
+                fun_type(
+                    [raw_type(binary)],
                     t_union([
-                        t_ok(tuple_t_type([t_map_loose(), t_atom(binary)])),
-                        t_atom_lit(more),
+                        t_ok(tuple_t_type([t_map_loose(), raw_type(binary)])),
+                        at(more),
                         t_error()
                     ])
                 )
@@ -650,7 +636,8 @@ decode_base_expr(B, Bin, Suffix) ->
 %% Container helpers
 %%--------------------------------------------------------------------
 
--spec helper_forms(#tg_codec_plan{}, thrift_generator_codec_common:registry()) -> erl_syntax:forms().
+-spec helper_forms(#tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
+    thrift_generator_emitter_syntax:items().
 helper_forms(Plan, Enums) ->
     %% The container inventory is the plan's, computed once for all
     %% backends; dec_string exists only when some field type (at any
@@ -664,18 +651,13 @@ has_string(Types) ->
     lists:any(
         fun
             ({base, B}) -> B =:= string orelse B =:= binary;
-            (T) -> has_string(children(T))
+            (T) -> has_string(thrift_generator_codec_ast:children(T))
         end,
         Types
     ).
 
--spec children(wire_type()) -> [wire_type()].
-children({list, T}) -> [T];
-children({set, T, _Impl}) -> [T];
-children({map, K, V}) -> [K, V];
-children(_) -> [].
-
--spec container_forms(wire_type(), #tg_codec_plan{}, thrift_generator_codec_common:registry()) -> erl_syntax:forms().
+-spec container_forms(wire_type(), #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
+    thrift_generator_emitter_syntax:items().
 container_forms({Kind, _} = T, Plan, Enums) when Kind =:= list; Kind =:= set ->
     %% The container header carries the ELEMENT's wire byte; the
     %% container's own byte only appears in the field header.
@@ -772,17 +754,13 @@ container_forms({map, K, V} = T, Plan, Enums) ->
         {function, ?ANNO, EncPairs, 2, [
             clause([nil(), v("Acc")], none, [ok_t(remote(lists, reverse, [v("Acc")]))]),
             clause([cons(tuple_pat([v("K"), v("V")]), v("Rest")), v("Acc")], none, [
-                'case'(encode_elem_expr(K, v("K"), Plan, Enums, "K"), [
-                    clause([tuple_t([at(ok), v("KE")])], none, [
-                        'case'(encode_elem_expr(V, v("V"), Plan, Enums, "V"), [
-                            clause([tuple_t([at(ok), v("VE")])], none, [
-                                call_local(EncPairs, [v("Rest"), cons(tuple_t([v("KE"), v("VE")]), v("Acc"))])
-                            ]),
-                            error_clause()
-                        ])
-                    ]),
-                    error_clause()
-                ])
+                ok_steps(
+                    [
+                        {encode_elem_expr(K, v("K"), Plan, Enums, "K"), ["KE"], [error_clause()]},
+                        {encode_elem_expr(V, v("V"), Plan, Enums, "V"), ["VE"], [error_clause()]}
+                    ],
+                    call_local(EncPairs, [v("Rest"), cons(tuple_t([v("KE"), v("VE")]), v("Acc"))])
+                )
             ])
         ]},
         {function, ?ANNO, Dec, 1, [
@@ -953,7 +931,7 @@ repr_decode_name(Decode, Flavor) ->
 %% either; the exactly-one rule is enforced on encode only.
 
 -spec repr_decode_forms([#tg_codec_struct{}], #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 repr_decode_forms(Entries, Plan, Enums) ->
     Convertible = repr_convertible_entries(Entries),
     lists:append([repr_decode_struct_forms(CS, Plan, Enums) || CS <- Convertible]) ++
@@ -1466,27 +1444,21 @@ repr_decode_container_forms({map, KType, VType} = T, Flavor, Plan, Enums) ->
                 [err_decode(at(bad_map_size))]
             ),
             clause([v("Rest"), v("Size"), v("Acc")], none, [
-                'case'(repr_field_decode(KType, v("Rest"), Flavor, Plan, Enums, "K"), [
-                    ok3_bind_clause(
-                        v("K"),
-                        v("Rest1"),
-                        'case'(repr_field_decode(VType, v("Rest1"), Flavor, Plan, Enums, "V"), [
-                            ok3_bind_clause(
-                                v("V"),
-                                v("Rest2"),
-                                call_local(DecPairs, [
-                                    v("Rest2"),
-                                    {op, ?ANNO, '-', v("Size"), i(1)},
-                                    map_put(v("Acc"), v("K"), v("V"))
-                                ])
-                            ),
-                            clause([at(more)], none, [at(more)]),
-                            error_clause()
-                        ])
-                    ),
-                    clause([at(more)], none, [at(more)]),
-                    error_clause()
-                ])
+                ok_steps(
+                    [
+                        {repr_field_decode(KType, v("Rest"), Flavor, Plan, Enums, "K"), ["K", "Rest1"], [
+                            clause([at(more)], none, [at(more)]), error_clause()
+                        ]},
+                        {repr_field_decode(VType, v("Rest1"), Flavor, Plan, Enums, "V"), ["V", "Rest2"], [
+                            clause([at(more)], none, [at(more)]), error_clause()
+                        ]}
+                    ],
+                    call_local(DecPairs, [
+                        v("Rest2"),
+                        {op, ?ANNO, '-', v("Size"), i(1)},
+                        map_put(v("Acc"), v("K"), v("V"))
+                    ])
+                )
             ])
         ]}
     ].
@@ -1639,7 +1611,7 @@ repr_container_names(T, Enums, Flavor) ->
 %% errors first, and emitting one would leave it unreachable).
 
 -spec repr_encode_forms([#tg_codec_struct{}], #tg_codec_plan{}, thrift_generator_codec_common:registry()) ->
-    erl_syntax:forms().
+    thrift_generator_emitter_syntax:items().
 repr_encode_forms(Entries, Plan, Enums) ->
     %% Every struct with fields gets the from_map encoder (its values
     %% are maps in map mode and map-repr inputs in record mode);
@@ -1817,8 +1789,8 @@ map_key_present(F, Map) ->
         remote(maps, is_key, [at(field_atom(F#tg_field.name)), Map])}.
 
 missing_required_lc(PresenceTuples) ->
-    %% The filter is a bare expression: raw-AST qualifiers carry no
-    %% `{filter, _}' wrapper (that shape is erl_syntax-only).
+    %% The filter is a bare expression: abstract-format qualifiers
+    %% carry the test directly, with no filter wrapper.
     lc(v("N"), [
         {generate, ?ANNO, tuple_pat([v("N"), v("P")]), list_lit(PresenceTuples)},
         {op, ?ANNO, 'not', v("P")}
@@ -1930,15 +1902,13 @@ repr_record_field_body(T, Val, Header, Next, Plan, Enums) ->
     ]).
 
 repr_field_step(T, Val, Header, Next, Flavor, Plan, Enums) ->
-    'case'(repr_field_encode(T, Val, Flavor, Plan, Enums, ""), [
-        clause([tuple_t([at(ok), v("E")])], none, [
-            'case'(Next, [
-                ok_bind_clause(v("Rest"), ok_t(cons(list_lit([Header, v("E")]), v("Rest")))),
-                error_clause()
-            ])
-        ]),
-        error_clause()
-    ]).
+    ok_steps(
+        [
+            {repr_field_encode(T, Val, Flavor, Plan, Enums, ""), ["E"], [error_clause()]},
+            {Next, ["Rest"], [error_clause()]}
+        ],
+        ok_t(cons(list_lit([Header, v("E")]), v("Rest")))
+    ).
 
 %% The per-type encode expression for one bound value: base clauses
 %% inline, enums reuse the wire shape, structs recurse into the same
@@ -2163,15 +2133,13 @@ repr_container_forms({Kind, _} = T, Flavor, Plan, Enums) when Kind =:= list; Kin
         {function, ?ANNO, EncElems, 1, [
             clause([nil()], none, [ok_t(nil())]),
             clause([cons(v("V"), v("Rest"))], none, [
-                'case'(repr_field_encode(Elem, v("V"), Flavor, Plan, Enums, ""), [
-                    clause([tuple_t([at(ok), v("E")])], none, [
-                        'case'(call_local(EncElems, [v("Rest")]), [
-                            ok_bind_clause(v("RestIo"), ok_t(cons(v("E"), v("RestIo")))),
-                            error_clause()
-                        ])
-                    ]),
-                    error_clause()
-                ])
+                ok_steps(
+                    [
+                        {repr_field_encode(Elem, v("V"), Flavor, Plan, Enums, ""), ["E"], [error_clause()]},
+                        {call_local(EncElems, [v("Rest")]), ["RestIo"], [error_clause()]}
+                    ],
+                    ok_t(cons(v("E"), v("RestIo")))
+                )
             ])
         ]}
     ];
@@ -2219,17 +2187,13 @@ repr_container_forms({map, KType, VType} = T, Flavor, Plan, Enums) ->
         {function, ?ANNO, EncPairs, 2, [
             clause([nil(), v("Acc")], none, [ok_t(remote(lists, reverse, [v("Acc")]))]),
             clause([cons(tuple_pat([v("K"), v("V")]), v("Rest")), v("Acc")], none, [
-                'case'(repr_field_encode(KType, v("K"), Flavor, Plan, Enums, "K"), [
-                    clause([tuple_t([at(ok), v("KE")])], none, [
-                        'case'(repr_field_encode(VType, v("V"), Flavor, Plan, Enums, "V"), [
-                            clause([tuple_t([at(ok), v("VE")])], none, [
-                                call_local(EncPairs, [v("Rest"), cons(tuple_t([v("KE"), v("VE")]), v("Acc"))])
-                            ]),
-                            error_clause()
-                        ])
-                    ]),
-                    error_clause()
-                ])
+                ok_steps(
+                    [
+                        {repr_field_encode(KType, v("K"), Flavor, Plan, Enums, "K"), ["KE"], [error_clause()]},
+                        {repr_field_encode(VType, v("V"), Flavor, Plan, Enums, "V"), ["VE"], [error_clause()]}
+                    ],
+                    call_local(EncPairs, [v("Rest"), cons(tuple_t([v("KE"), v("VE")]), v("Acc"))])
+                )
             ])
         ]}
     ].

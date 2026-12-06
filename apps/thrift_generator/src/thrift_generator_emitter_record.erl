@@ -17,7 +17,7 @@
 -moduledoc """
 The typed record declaration of a struct definition.
 
-`record_form/3` builds the `-record' attribute a record-mode struct
+`record_form/3` builds the `-record` attribute a record-mode struct
 carries in both the types module (local type references) and its hrl
 (remote references under `qualify`); `const_literal/1` renders a
 resolved constant value as syntax, shared with the constant macros and
@@ -29,54 +29,69 @@ functions.
 -include("thrift_generator.hrl").
 -include("thrift_generator_model.hrl").
 
+-include("thrift_generator_form.hrl").
+
+-import(thrift_generator_codec_ast, [
+    list_lit/1,
+    literal/1,
+    map/1,
+    map_field_assoc/2,
+    remote/3,
+    undefined_union/1
+]).
+
+-type ast() :: thrift_generator_codec_ast:ast().
+
 %% The typed record declaration: each field carries its type — in the
-%% .erl local references resolve to the module's exported aliases, in
-%% the hrl (qualify) every reference is remote. Non-required fields add
+%% .erl local references resolve to the module's exported aliases, in the
+%% hrl (qualify) every reference is remote. Non-required fields add
 %% `| undefined' — the value an absent wire field leaves behind;
 %% `required' fields have none.
 
 -doc "The typed record declaration of a record-mode struct (remote type references under `qualify`).".
--spec record_form(#tg_struct{}, binary(), #ectx{}) -> erl_syntax:forms().
+-spec record_form(#tg_struct{}, binary(), #ectx{}) ->
+    [thrift_generator_emitter_syntax:item()].
 record_form(S, Prefix, Ctx) ->
-    Anno = erl_anno:new(0),
     TypedFields = [
-        {typed_record_field,
-            case F#tg_field.default of
-                undefined ->
-                    {record_field, Anno, {atom, Anno, thrift_generator_ir:field_atom(F#tg_field.name)}};
-                Default ->
-                    Expr = set_default_expr(F#tg_field.type, const_literal(Default)),
-                    {record_field, Anno, {atom, Anno, thrift_generator_ir:field_atom(F#tg_field.name)},
-                        erl_syntax:revert(Expr)}
-            end,
-            field_type_node(F, Ctx)}
+        {typed_record_field, record_field(F), field_type_node(F, Ctx)}
      || F <- S#tg_struct.fields
     ],
-    [{attribute, Anno, record, {thrift_generator_ir:record_tag_of(S, Prefix), TypedFields}}].
+    [{attribute, ?ANNO, record, {thrift_generator_ir:record_tag_of(S, Prefix), TypedFields}}].
 
--spec field_type_node(#tg_field{}, #ectx{}) -> erl_syntax:syntaxTree().
+-spec record_field(#tg_field{}) -> ast().
+record_field(F) ->
+    Name = {atom, ?ANNO, thrift_generator_ir:field_atom(F#tg_field.name)},
+    case F#tg_field.default of
+        undefined ->
+            {record_field, ?ANNO, Name};
+        Default ->
+            Expr = set_default_expr(F#tg_field.type, const_literal(Default)),
+            {record_field, ?ANNO, Name, Expr}
+    end.
+
+-spec field_type_node(#tg_field{}, #ectx{}) -> ast().
 field_type_node(F, Ctx) ->
     Type = thrift_generator_ir:erlang_type(F#tg_field.type, Ctx),
     case F#tg_field.required of
         required ->
             Type;
         _ ->
-            thrift_generator_emitter_syntax:undefined_union(Type)
+            undefined_union(Type)
     end.
 
 %% A set field's default literal is wire-shaped (a list); under a
 %% sets/ordset impl the record default builds the declared collection
 %% instead, so a constructed record matches the field's emitted type.
 
--spec set_default_expr(resolved_thrift_type(), erl_syntax:syntaxTree()) -> erl_syntax:syntaxTree().
+-spec set_default_expr(resolved_thrift_type(), ast()) -> ast().
 set_default_expr({set, _, Ann}, Default) ->
     case thrift_generator_ir:set_impl(Ann) of
         list ->
             Default;
         sets ->
-            thrift_generator_emitter_syntax:application(sets, from_list, [Default]);
+            remote(sets, from_list, [Default]);
         ordset ->
-            thrift_generator_emitter_syntax:application(ordsets, from_list, [Default])
+            remote(ordsets, from_list, [Default])
     end;
 set_default_expr(_Type, Default) ->
     Default.
@@ -85,15 +100,15 @@ set_default_expr(_Type, Default) ->
 %% binaries, containers as tagged lists/maps. Enum members surface as
 %% atoms; maps as maps with literal keys.
 
--spec const_literal(const_value()) -> erl_syntax:syntaxTree().
+-spec const_literal(const_value()) -> erl_parse:abstract_expr().
 const_literal({ref, Name}) ->
-    thrift_generator_emitter_syntax:abstract(binary_to_atom(Name, utf8));
+    literal(binary_to_atom(Name, utf8));
 const_literal({list, Values}) ->
-    erl_syntax:list([const_literal(V) || V <- Values]);
+    list_lit([const_literal(V) || V <- Values]);
 const_literal({map, KVs}) ->
-    erl_syntax:map_expr([
-        erl_syntax:map_field_assoc(const_literal(K), const_literal(V))
+    map([
+        map_field_assoc(const_literal(K), const_literal(V))
      || {K, V} <- KVs
     ]);
 const_literal(Value) ->
-    thrift_generator_emitter_syntax:abstract(Value).
+    literal(Value).
