@@ -8,12 +8,10 @@
 -module(checkgate_pinger_handler).
 -compile([nowarn_missing_spec]).
 
--moduledoc("Handler behaviour for the Pinger service. Implement every "
-           "callback and pass the module as `handler` when starting the "
-           "server.").
+-moduledoc("Handler behaviour for the Pinger service. Implement every callback and pass the module as `handler` when "
+           "starting the server.").
 -compile([nowarn_unused_record]).
 
--doc("Handler callback for ping: called as `Handler:ping(Args...)` in "
-     "declaration order; the function is `void` — answer `ok` (a declared "
-     "exception is still `{error, {exception, ...}}`).").
+-doc("Handler callback for ping: called as `Handler:ping(Args...)` in declaration order; the function is `void` — "
+     "answer `ok` (a declared exception is still `{error, {exception, ...}}`).").
 -callback ping() -> thrift_runtime_service:handler_result().

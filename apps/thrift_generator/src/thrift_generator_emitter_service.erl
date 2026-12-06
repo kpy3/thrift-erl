@@ -457,8 +457,12 @@ client_forms(Svc, Mod, ServerMod, ClientMod, Ctx) ->
         stop_form().
 
 %% One wrapper pair per function: `Name/N` applies the default timeout,
-%% `Name/(N+1)` the call itself. Non-oneway replies come back through
-%% `thrift_runtime_rpc:call_result_from_wire`, so records surface here.
+%% `Name/(N+1)` runs the call in steps — the wire arguments, the reply
+%% and exception descriptors (non-oneway), the bridge call, then the
+%% reply conversion — so the literal descriptors sit at shallow
+%% indentation instead of nested call arguments. Non-oneway replies come
+%% back through `thrift_runtime_rpc:call_result_from_wire`, so records
+%% surface here.
 
 -spec client_fn(#tg_function{}, #ectx{}) -> {[{atom(), arity()}], items()}.
 client_fn(F, Ctx) ->
@@ -473,22 +477,35 @@ client_fn(F, Ctx) ->
     %% `TypesMod:function_info/2': that table is method-name keyed and
     %% same-named methods of another service of one file would hand this
     %% client a foreign descriptor.
-    WireArgs =
-        remote(thrift_runtime_rpc, args_to_wire, [
-            literal(thrift_generator_ir:params_desc(F, Ctx)),
-            list_lit(param_vars(NParams))
-        ]),
+    ArgsStep =
+        match(
+            v("Args"),
+            remote(thrift_runtime_rpc, args_to_wire, [
+                literal(thrift_generator_ir:params_desc(F, Ctx)),
+                list_lit(param_vars(NParams))
+            ])
+        ),
     WireName = literal(F#tg_function.name),
     LongBody =
         case F#tg_function.oneway of
             true ->
-                [client_bridge_call(oneway, WireName, WireArgs)];
+                [ArgsStep, client_bridge_call(oneway, WireName, v("Args"))];
             false ->
                 [
+                    ArgsStep,
+                    match(
+                        v("ReplyDesc"),
+                        literal(thrift_generator_ir:reply_desc(F, Ctx))
+                    ),
+                    match(
+                        v("ExceptionsDesc"),
+                        literal(thrift_generator_ir:exceptions_desc(F, Ctx))
+                    ),
+                    match(v("Reply"), client_bridge_call(call, WireName, v("Args"))),
                     remote(thrift_runtime_rpc, call_result_from_wire, [
-                        literal(thrift_generator_ir:reply_desc(F, Ctx)),
-                        literal(thrift_generator_ir:exceptions_desc(F, Ctx)),
-                        client_bridge_call(call, WireName, WireArgs)
+                        v("ReplyDesc"),
+                        v("ExceptionsDesc"),
+                        v("Reply")
                     ])
                 ]
         end,

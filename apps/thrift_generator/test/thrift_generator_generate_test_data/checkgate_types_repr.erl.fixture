@@ -9,9 +9,8 @@
 -compile([nowarn_missing_spec]).
 
 -moduledoc(false).
--export([repr_index/1,
-         repr_to_wire_point/1,
-         repr_from_wire_point/2]).
+-export([repr_index/1,repr_to_wire_point/1,repr_from_wire_point/2]).
+
 repr_to_wire_point({checkgate_point, F1, F2}) ->
     Acc1 =
         case F1 of
@@ -56,6 +55,7 @@ repr_to_wire_point(M) when is_map(M) ->
     Acc2;
 repr_to_wire_point(Value) ->
     error({value_does_not_match_type, Value}).
+
 repr_from_wire_point(record, Value) ->
     {checkgate_point,
      case maps:find(<<"x">>, Value) of

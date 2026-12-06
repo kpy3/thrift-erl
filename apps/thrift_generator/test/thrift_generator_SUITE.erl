@@ -53,6 +53,7 @@
     required_decode_order_many/1,
     empty_union_no_dead_code/1,
     json_fast_path_helpers/1,
+    json_decode_heads_and_line_width/1,
     repr_direct_converters/1,
     onepass_cells_exist/1,
     repr_native_binary_encoders/1,
@@ -108,6 +109,7 @@ all() ->
         required_decode_order_many,
         empty_union_no_dead_code,
         json_fast_path_helpers,
+        json_decode_heads_and_line_width,
         repr_direct_converters,
         onepass_cells_exist,
         repr_native_binary_encoders,
@@ -758,6 +760,91 @@ json_fast_path_helpers(Config) ->
     ?assertEqual(nomatch, re:run(Src, <<"lists:last">>, [])),
     ?assertEqual(nomatch, re:run(Src, <<"lists:any">>, [])),
     ?assertEqual(nomatch, re:run(Src, <<"json_float_marker">>, [])),
+    ok.
+
+%% The JSON struct and container decoders share the module-wide head
+%% helpers (`json_field_head/1`, `json_seq_head/2`, `json_map_head/3`):
+%% the per-struct dispatch runs from the shallow fields loop, the
+%% list/set/map decoders are a short head call plus their own loop, and
+%% the client wrappers run the call in steps. (The pins match erl_pp's
+%% concrete layout; the corpus-wide line-width accounting lives in the
+%% performance harness, the client module alone is pinned here to the
+%% 120-column budget.)
+
+json_decode_heads_and_line_width(Config) ->
+    Path = write_snippet(
+        Config,
+        "longlines.thrift",
+        <<
+            "namespace erl longlines\n"
+            "struct VeryLongNameForLinePinning {\n"
+            "  1: optional list<map<i32, set<string>>> deep,\n"
+            "  2: optional map<string, VeryLongNameForLinePinning> index\n"
+            "}\n"
+            "service LongLineService {\n"
+            "  VeryLongNameForLinePinning fetch(1: i32 id, 2: string name,\n"
+            "                                  3: VeryLongNameForLinePinning payload),\n"
+            "  oneway void store(1: VeryLongNameForLinePinning payload)\n"
+            "}\n"
+        >>
+    ),
+    {ok, Loaded} = thrift_generator_loader:load(Path),
+    {ok, Model} = thrift_generator_semantic:analyze(Loaded),
+    Sources = thrift_generator_emitter:sources(Model),
+    [#{source := TypesSrc}] = [S || S = #{module := M} <- Sources, M =:= longlines_types],
+    [#{source := ClientSrc}] = [
+        S
+     || S = #{module := M} <- Sources, M =:= longlines_long_line_service_client
+    ],
+    %% one shared decode head per module: the fields loop and the
+    %% container decoders call it instead of nesting cases six deep
+    Count = fun(Needle, Bin) -> length(binary:matches(Bin, Needle)) end,
+    ?assertEqual(1, Count(<<"\njson_field_head(Bin) ->">>, TypesSrc)),
+    ?assertEqual(1, Count(<<"\njson_seq_head(Bin, Tag) ->">>, TypesSrc)),
+    ?assertEqual(1, Count(<<"\njson_map_head(Bin, KeyTag, ValTag) ->">>, TypesSrc)),
+    Struct = <<"longlines_very_long_name_for_line_pinning">>,
+    %% the per-struct dispatch exists; the six-cases-deep
+    %% decode_<struct>_json_field/3 is gone
+    ?assertMatch(
+        {match, _},
+        re:run(TypesSrc, <<"decode_", Struct/binary, "_json_field_value\\(">>, [])
+    ),
+    ?assertEqual(nomatch, re:run(TypesSrc, <<"decode_", Struct/binary, "_json_field\\(">>, [])),
+    %% client wrappers run the call in steps: the wire arguments and the
+    %% reply/exception descriptors as matches, then the bridge call, then
+    %% the reply conversion on the bound terms
+    ?assertMatch(
+        {match, _},
+        re:run(ClientSrc, <<"Args\\s*=\\s*thrift_runtime_rpc:args_to_wire\\(">>, [])
+    ),
+    ?assertMatch({match, _}, re:run(ClientSrc, <<"ReplyDesc\\s*=\\s*\\{struct">>, [])),
+    ?assertMatch({match, _}, re:run(ClientSrc, <<"Reply\\s*=\\s*thrift_runtime_client:call\\(">>, [])),
+    ?assertMatch(
+        {match, _},
+        re:run(ClientSrc, <<"call_result_from_wire\\(ReplyDesc, ExceptionsDesc, Reply\\)">>, [])
+    ),
+    ?assertMatch(
+        {match, _},
+        re:run(ClientSrc, <<"thrift_runtime_client:oneway\\(Client, <<\"store\">>, Args, Timeout\\)">>, [])
+    ),
+    %% every client code line fits the 120-column budget — the stepwise
+    %% shape removes the nested-descriptor calls; comments are exempt
+    %% (the banner names the environment-dependent IDL path)
+    ?assertEqual(
+        [],
+        [Line || Line <- binary:split(ClientSrc, <<"\n">>, [global]), wide_line(Line)]
+    ),
+    Results = thrift_generator_emitter:compile_sources(Model),
+    ?assertMatch([{ok, _, _} | _], Results),
+    ?assertNot(
+        lists:any(
+            fun
+                ({error, _}) -> true;
+                (_) -> false
+            end,
+            Results
+        )
+    ),
     ok.
 
 %% Direct representation converters: record-mode structs emit
@@ -2638,6 +2725,14 @@ write_nested_snippet(Config, RelativePath, Content) ->
     ok = filelib:ensure_dir(Path),
     ok = file:write_file(Path, Content),
     Path.
+
+%% The generated code keeps erlfmt's 120-column budget; comments are
+%% exempt (their banner names the IDL path).
+
+wide_line(<<"%%", _/binary>>) ->
+    false;
+wide_line(Line) ->
+    byte_size(Line) > 120.
 
 is_payload(Node, RecordSample) ->
     element(1, Node#thrift_generator_node.payload) =:= element(1, RecordSample).
