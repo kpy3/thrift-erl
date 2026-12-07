@@ -464,8 +464,8 @@ client_forms(Svc, Mod, ServerMod, ClientMod, Ctx) ->
 %% back through `thrift_runtime_rpc:call_result_from_wire`, so records
 %% surface here.
 
--spec client_fn_short(#tg_function{}, #ectx{}) -> {[{atom(), arity()}], items()}.
-client_fn_short(F, _Ctx) ->
+-spec client_fn_short(#tg_function{}) -> {[{atom(), arity()}], items()}.
+client_fn_short(F) ->
     Name = function_atom(F#tg_function.name),
     NParams = length(F#tg_function.params),
     ShortArgs = [v("Client")] ++ param_vars(NParams),
@@ -531,7 +531,7 @@ client_fn_long(F, Ctx) ->
 
 -spec client_fn(#tg_function{}, #ectx{}) -> {[{atom(), arity()}], items()}.
 client_fn(F, Ctx) ->
-    {ShortExports, ShortForms} = client_fn_short(F, Ctx),
+    {ShortExports, ShortForms} = client_fn_short(F),
     {LongExports, LongForms} = client_fn_long(F, Ctx),
     {ShortExports ++ LongExports, ShortForms ++ LongForms}.
 
