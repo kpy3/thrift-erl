@@ -49,7 +49,9 @@ required — normalized and validated by
 `thrift_runtime_options:codec_options/2`. `convert/3` reshapes typed
 values without touching bytes: pass the struct's type descriptor and
 any record, map or struct-map value; nested structures convert
-recursively. A non-map options argument answers the documented
+recursively. `decode_repr/3` is the wire-value form of the same
+conversion (the two-pass `decode/3` step): it takes a wire-shaped value
+as `decode/2` answers with. A non-map options argument answers the documented
 `{error, {bad_option, {options, Value, [map]}}}` — the transitional
 positional protocol/repr forms, the arity-4 variants and the tag-index
 convert input are gone.
@@ -63,6 +65,7 @@ and `thrift_runtime_server`.
     encode/3,
     decode/3,
     convert/3,
+    decode_repr/3,
     protocol_module/1,
     repr_supported/1
 ]).
@@ -266,6 +269,17 @@ decode_two_pass(Mod, Desc, Binary, Repr) ->
 %% `record'; a malformed union on the wire (zero or several fields) is a
 %% data error, not a crash.
 
+-doc """
+Converts a wire-shaped value (the map form `decode/2` answers with) of
+`Desc` into `Repr` — the conversion step of the two-pass
+`decode/3`, exported for the generated repr codecs whose nested
+sum-union decoders reuse it.
+
+A malformed sum union on the wire (zero or several fields) answers
+`{error, {invalid_union, Map}}`; a `record` request for a
+map-representation or native-representation struct answers
+`{error, {no_record, Tag}}`.
+""".
 -spec decode_repr(thrift_runtime_protocol:type_desc(), term(), repr()) -> {ok, term()} | {error, term()}.
 decode_repr(Desc, Value, record) ->
     case thrift_runtime_record:repr_mode(Desc) of

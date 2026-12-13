@@ -949,11 +949,13 @@ repr_convertible_entries(Entries) ->
     [CS || CS <- Entries, repr_convertible(CS#tg_codec_struct.struct)].
 
 %% The repr codec index: per struct and representation, the
-%% {Encode, Decode} pair of the one-pass functions. Sum unions, empty
-%% unions and native-mode structs answer `error` (their values take
-%% the descriptor path). `native` pairs the map-family encoder with
-%% the native decoder (native input values convert via
-%% thrift_runtime_native:fields/1 at the facade).
+%% {Encode, Decode} pair of the one-pass functions. Sum unions answer
+%% `error` for every representation (their tagged-tuple family exists
+%% for the nested calls; top-level conversions take the descriptor
+%% path), as do the flavors a definition has no family for — a
+%% map-mode or native-mode struct's record/native. `native` pairs the
+%% map-family encoder with the native decoder (native input values
+%% convert via thrift_runtime_native:fields/1 at the facade).
 
 repr_index_forms(Convertible, Plan) ->
     Clauses =
@@ -987,37 +989,46 @@ repr_index_forms(Convertible, Plan) ->
 
 repr_index_clauses(CS, Plan) ->
     S = CS#tg_codec_struct.struct,
-    {Encode, Decode} = thrift_generator_codec_plan:codec_pair(wire, S#tg_struct.name, Plan),
-    MapPair = tuple_t([
-        at(ok),
-        tuple_t([at(repr_encode_name(Encode, map)), at(repr_decode_name(Decode, map))])
-    ]),
-    StructPair = tuple_t([
-        at(ok),
-        tuple_t([at(repr_encode_name(Encode, map)), at(repr_decode_name(Decode, struct))])
-    ]),
-    case thrift_generator_ir:has_record(S) of
+    %% Sum unions stay on the descriptor path at the top level (their
+    %% tagged-tuple family exists for the nested calls only), so no
+    %% index clause names them.
+    case thrift_generator_ir:sum_mode(S) of
         true ->
-            [
-                clause([bin_lit(S#tg_struct.name), at(record)], none, [
-                    tuple_t([
-                        at(ok), tuple_t([at(repr_encode_name(Encode, record)), at(repr_decode_name(Decode, record))])
-                    ])
-                ]),
-                clause([bin_lit(S#tg_struct.name), at(native)], none, [
-                    tuple_t([
-                        at(ok),
-                        tuple_t([at(repr_encode_name(Encode, map)), at(repr_decode_name(Decode, native))])
-                    ])
-                ])
-            ];
+            [];
         false ->
-            []
-    end ++
-        [
-            clause([bin_lit(S#tg_struct.name), at(map)], none, [MapPair]),
-            clause([bin_lit(S#tg_struct.name), at(struct)], none, [StructPair])
-        ].
+            {Encode, Decode} = thrift_generator_codec_plan:codec_pair(wire, S#tg_struct.name, Plan),
+            MapPair = tuple_t([
+                at(ok),
+                tuple_t([at(repr_encode_name(Encode, map)), at(repr_decode_name(Decode, map))])
+            ]),
+            StructPair = tuple_t([
+                at(ok),
+                tuple_t([at(repr_encode_name(Encode, map)), at(repr_decode_name(Decode, struct))])
+            ]),
+            case thrift_generator_ir:has_record(S) of
+                true ->
+                    [
+                        clause([bin_lit(S#tg_struct.name), at(record)], none, [
+                            tuple_t([
+                                at(ok),
+                                tuple_t([at(repr_encode_name(Encode, record)), at(repr_decode_name(Decode, record))])
+                            ])
+                        ]),
+                        clause([bin_lit(S#tg_struct.name), at(native)], none, [
+                            tuple_t([
+                                at(ok),
+                                tuple_t([at(repr_encode_name(Encode, map)), at(repr_decode_name(Decode, native))])
+                            ])
+                        ])
+                    ];
+                false ->
+                    []
+            end ++
+                [
+                    clause([bin_lit(S#tg_struct.name), at(map)], none, [MapPair]),
+                    clause([bin_lit(S#tg_struct.name), at(struct)], none, [StructPair])
+                ]
+    end.
 
 repr_decode_struct_forms(CS, Plan, Enums) ->
     S = CS#tg_codec_struct.struct,
@@ -1025,43 +1036,97 @@ repr_decode_struct_forms(CS, Plan, Enums) ->
     {_Encode, Decode} = thrift_generator_codec_plan:codec_pair(wire, S#tg_struct.name, Plan),
     FieldTypes = CS#tg_codec_struct.field_types,
     Fields = S#tg_struct.fields,
-    Bits = required_bits(Fields),
-    Tag = thrift_generator_ir:record_tag_of(S, thrift_generator_names:current_prefix(Ctx)),
-    StructTag =
-        case thrift_generator_ir:has_record(S) of
-            true -> Tag;
-            %% Map-mode structs tag their struct maps by the wire name
-            %% (the same rule the descriptor engine's
-            %% wire_to_struct_map(record_tag(Name)) follows).
-            false -> binary_to_atom(thrift_generator_names:snake(S#tg_struct.name), utf8)
-        end,
-    ModAtom = thrift_generator_names:types_module_atom(Ctx#ectx.current),
-    K = length(FieldTypes),
-    Base = #rdc{mod = ModAtom, plan = Plan, enums = Enums},
-    MapForms = repr_decode_one(repr_decode_name(Decode, map), Fields, FieldTypes, Bits, K, Base#rdc{
-        fields_name = atom_concat(repr_decode_name(Decode, map), <<"_fields">>),
-        flavor = map,
-        tag = undefined
-    }),
-    StructForms = repr_decode_one(repr_decode_name(Decode, struct), Fields, FieldTypes, Bits, K, Base#rdc{
-        fields_name = atom_concat(repr_decode_name(Decode, struct), <<"_fields">>),
-        flavor = struct,
-        tag = StructTag
-    }),
-    case thrift_generator_ir:has_record(S) of
+    case thrift_generator_ir:sum_mode(S) of
         true ->
-            RecName = repr_decode_name(Decode, record),
-            NativeName = repr_decode_name(Decode, native),
-            repr_decode_one(RecName, Fields, FieldTypes, Bits, K, Base#rdc{
-                fields_name = atom_concat(RecName, <<"_fields">>), flavor = record, tag = Tag
-            }) ++
-                repr_decode_one(NativeName, Fields, FieldTypes, Bits, K, Base#rdc{
-                    fields_name = atom_concat(NativeName, <<"_fields">>), flavor = native, tag = Tag
-                }) ++
-                MapForms ++ StructForms;
+            %% The sum-union decoders reuse the wire loop (the wire-map
+            %% accumulator the wire family already builds) and convert
+            %% the single-field map through the facade's own conversion
+            %% step, so the tagged-tuple shape, the inner value's
+            %% representation and the invalid_union error term match
+            %% the two-pass path by construction.
+            ModAtom = thrift_generator_names:types_module_atom(Ctx#ectx.current),
+            repr_decode_sum_forms(Decode, S#tg_struct.name, ModAtom);
         false ->
-            MapForms ++ StructForms
+            Bits = required_bits(Fields),
+            Tag = thrift_generator_ir:record_tag_of(S, thrift_generator_names:current_prefix(Ctx)),
+            StructTag =
+                case thrift_generator_ir:has_record(S) of
+                    true -> Tag;
+                    %% Map-mode structs tag their struct maps by the wire name
+                    %% (the same rule the descriptor engine's
+                    %% wire_to_struct_map(record_tag(Name)) follows).
+                    false -> binary_to_atom(thrift_generator_names:snake(S#tg_struct.name), utf8)
+                end,
+            ModAtom = thrift_generator_names:types_module_atom(Ctx#ectx.current),
+            K = length(FieldTypes),
+            Base = #rdc{mod = ModAtom, plan = Plan, enums = Enums},
+            MapForms = repr_decode_one(repr_decode_name(Decode, map), Fields, FieldTypes, Bits, K, Base#rdc{
+                fields_name = atom_concat(repr_decode_name(Decode, map), <<"_fields">>),
+                flavor = map,
+                tag = undefined
+            }),
+            StructForms = repr_decode_one(repr_decode_name(Decode, struct), Fields, FieldTypes, Bits, K, Base#rdc{
+                fields_name = atom_concat(repr_decode_name(Decode, struct), <<"_fields">>),
+                flavor = struct,
+                tag = StructTag
+            }),
+            case thrift_generator_ir:has_record(S) of
+                true ->
+                    RecName = repr_decode_name(Decode, record),
+                    NativeName = repr_decode_name(Decode, native),
+                    repr_decode_one(RecName, Fields, FieldTypes, Bits, K, Base#rdc{
+                        fields_name = atom_concat(RecName, <<"_fields">>), flavor = record, tag = Tag
+                    }) ++
+                        repr_decode_one(NativeName, Fields, FieldTypes, Bits, K, Base#rdc{
+                            fields_name = atom_concat(NativeName, <<"_fields">>), flavor = native, tag = Tag
+                        }) ++
+                        MapForms ++ StructForms;
+                false ->
+                    MapForms ++ StructForms
+            end
     end.
+
+%% The four sum-union repr decoders: the wire decode to the wire map,
+%% then the same wire-value-to-representation step the facade's
+%% two-pass decode runs (`thrift_runtime:decode_repr/3`). `more` and
+%% the wire errors propagate unchanged; the conversion errors (the
+%% invalid_union data condition) pass through as the error tuple the
+%% facade answers with.
+
+repr_decode_sum_forms(Decode, NameBin, ModAtom) ->
+    Desc =
+        tuple_t([
+            {atom, ?ANNO, struct},
+            tuple_t([{atom, ?ANNO, ref}, {atom, ?ANNO, ModAtom}, bin_lit(NameBin)])
+        ]),
+    lists:append([
+        [
+            {function, ?ANNO, repr_decode_name(Decode, Flavor), 1, [
+                clause(
+                    [v("Binary")],
+                    [remote(erlang, is_binary, [v("Binary")])],
+                    [
+                        'case'(call_local(Decode, [v("Binary")]), [
+                            ok3_bind_clause(
+                                v("WireMap"),
+                                v("Rest"),
+                                'case'(
+                                    remote(thrift_runtime, decode_repr, [Desc, v("WireMap"), at(Flavor)]),
+                                    [
+                                        ok_bind_clause(v("Value"), ok3(v("Value"), v("Rest"))),
+                                        error_clause()
+                                    ]
+                                )
+                            ),
+                            clause([at(more)], none, [at(more)]),
+                            error_clause()
+                        ])
+                    ]
+                )
+            ]}
+        ]
+     || Flavor <- [record, map, struct, native]
+    ]).
 
 repr_decode_one(Name, Fields, FieldTypes, Bits, K, R) ->
     #rdc{fields_name = FieldsName} = R,
@@ -1515,33 +1580,28 @@ repr_encode_export_entries(Plan) ->
 
 %% The export list of one convertible struct's repr family: the
 %% from_record/from_map encoders (record only when the struct has a
-%% record) and the map/struct decoders (record/native likewise).
+%% record — sum unions have none, but their tagged tuple takes both
+%% flavors) and the map/struct decoders (record/native likewise).
 
 repr_codec_export_entries(CS, Plan) ->
     S = CS#tg_codec_struct.struct,
     {Encode, Decode} = thrift_generator_codec_plan:codec_pair(wire, S#tg_struct.name, Plan),
     EncEntries = [{repr_encode_name(Encode, map), 1}],
-    Enc =
-        case thrift_generator_ir:has_record(S) of
-            true -> [{repr_encode_name(Encode, record), 1} | EncEntries];
-            false -> EncEntries
-        end,
     DecEntries = [
         {repr_decode_name(Decode, map), 1},
         {repr_decode_name(Decode, struct), 1}
     ],
-    Dec =
-        case thrift_generator_ir:has_record(S) of
-            true ->
+    case thrift_generator_ir:has_record(S) orelse thrift_generator_ir:sum_mode(S) of
+        true ->
+            [{repr_encode_name(Encode, record), 1} | EncEntries] ++
                 [
                     {repr_decode_name(Decode, record), 1},
                     {repr_decode_name(Decode, native), 1}
                     | DecEntries
                 ];
-            false ->
-                DecEntries
-        end,
-    Enc ++ Dec.
+        false ->
+            EncEntries ++ DecEntries
+    end.
 
 repr_enc_container_entries(C, Enums) ->
     {Rec, RecElems} = repr_container_names(C, Enums, record),
@@ -1624,19 +1684,18 @@ repr_encode_forms(Entries, Plan, Enums) ->
         repr_encode_module_containers(Convertible, Plan, Enums).
 
 repr_convertible_structs(Structs) ->
-    %% Empty structs get entry-only encoders (the chain closes with the
-    %% stop byte immediately); nested references from other structs'
-    %% chains reach them, so they must exist. Tagged unions join the
-    %% family too: the encode entries carry the exactly-one-field check
-    %% (the decode side accepts whatever the wire carries, like the
-    %% two-pass path). Sum unions, empty unions and native-mode structs
-    %% stay on the descriptor path.
+    %% Every struct, exception and union joins the family: nested
+    %% references from other structs' chains reach them all, so they
+    %% must exist. Empty structs get entry-only encoders (the chain
+    %% closes with the stop byte immediately); empty unions get entries
+    %% that always answer the union_empty error their wire entry gives;
+    %% sum unions get the tagged-tuple family.
     [S || S <- Structs, repr_convertible(S)].
 
-repr_convertible(#tg_struct{kind = struct}) ->
+repr_convertible(#tg_struct{kind = Kind}) when Kind =:= struct; Kind =:= exception ->
     true;
-repr_convertible(#tg_struct{kind = union} = S) ->
-    S#tg_struct.fields =/= [] andalso thrift_generator_ir:has_record(S);
+repr_convertible(#tg_struct{kind = union}) ->
+    true;
 repr_convertible(_) ->
     false.
 
@@ -1645,20 +1704,68 @@ repr_encode_struct_forms(CS, Plan, Enums) ->
     Ctx = Plan#tg_codec_plan.ctx,
     {Encode, _Decode} = thrift_generator_codec_plan:codec_pair(wire, S#tg_struct.name, Plan),
     FieldTypes = CS#tg_codec_struct.field_types,
-    MapName = repr_encode_name(Encode, map),
-    MapForms =
-        repr_encode_entry(S, MapName, undefined, FieldTypes, map) ++
-            repr_encode_chain(S, MapName, FieldTypes, map, Plan, Enums),
-    case thrift_generator_ir:has_record(S) of
+    case thrift_generator_ir:sum_mode(S) of
         true ->
-            Tag = thrift_generator_ir:record_tag_of(S, thrift_generator_names:current_prefix(Ctx)),
-            RecName = repr_encode_name(Encode, record),
-            repr_encode_entry(S, RecName, Tag, FieldTypes, record) ++
-                repr_encode_chain(S, RecName, FieldTypes, record, Plan, Enums) ++
-                MapForms;
+            %% A sum union's value is the {FieldAtom, Value} tagged
+            %% tuple in every representation, so both flavors take the
+            %% same input shape; the flavor only picks how the nested
+            %% field values encode.
+            lists:append([
+                repr_encode_sum_entry(S, repr_encode_name(Encode, Flavor), FieldTypes, Flavor, Plan, Enums)
+             || Flavor <- [record, map]
+            ]);
         false ->
-            MapForms
+            MapName = repr_encode_name(Encode, map),
+            MapForms =
+                repr_encode_entry(S, MapName, undefined, FieldTypes, map) ++
+                    repr_encode_chain(S, MapName, FieldTypes, map, Plan, Enums),
+            case thrift_generator_ir:has_record(S) of
+                true ->
+                    Tag = thrift_generator_ir:record_tag_of(S, thrift_generator_names:current_prefix(Ctx)),
+                    RecName = repr_encode_name(Encode, record),
+                    repr_encode_entry(S, RecName, Tag, FieldTypes, record) ++
+                        repr_encode_chain(S, RecName, FieldTypes, record, Plan, Enums) ++
+                        MapForms;
+                false ->
+                    MapForms
+            end
     end.
+
+%% The sum-union encode entry: one clause per declared field (the tag
+%% names the field atom), then the two fallthroughs the descriptor
+%% engine's sum_to_wire answers — a two-tuple with an atom tag naming
+%% no declared field reports the tag, everything else reports the whole
+%% value. Each field clause encodes straight to the closing stop byte.
+
+repr_encode_sum_entry(S, Name, FieldTypes, Flavor, Plan, Enums) ->
+    Fields = S#tg_struct.fields,
+    FieldClauses = [
+        clause(
+            [tuple_pat([at(field_atom(F#tg_field.name)), v("V")])],
+            none,
+            [
+                repr_field_step(
+                    T,
+                    v("V"),
+                    header_bin(wire_byte(T), F#tg_field.id),
+                    ok_t(list_lit([i(0)])),
+                    Flavor,
+                    Plan,
+                    Enums
+                )
+            ]
+        )
+     || {F, T} <- lists:zip(Fields, FieldTypes)
+    ],
+    TagClause = clause(
+        [tuple_pat([v("Tag"), v("_V")])],
+        [remote(erlang, is_atom, [v("Tag")])],
+        [repr_mismatch_error(v("Tag"))]
+    ),
+    ValueClause = clause([v("Value")], none, [repr_mismatch_error(v("Value"))]),
+    [
+        {function, ?ANNO, Name, 1, FieldClauses ++ [TagClause, ValueClause]}
+    ].
 
 repr_encode_module_containers(Convertible, Plan, Enums) ->
     WireTypes = lists:append([CS#tg_codec_struct.field_types || CS <- Convertible]),
@@ -1796,6 +1903,9 @@ missing_required_lc(PresenceTuples) ->
         {op, ?ANNO, 'not', v("P")}
     ]).
 
+repr_union_check_record([], _Call) ->
+    %% An empty union can never carry exactly one field.
+    err_encode(at(union_empty));
 repr_union_check_record(Vars, Call) ->
     Counts = [
         'case'(Var, [
@@ -1811,6 +1921,8 @@ repr_union_check_record(Vars, Call) ->
         clause([v("_")], none, [err_encode(at(union_multiple))])
     ]).
 
+repr_union_check_map([], _Call) ->
+    err_encode(at(union_empty));
 repr_union_check_map(Fields, Call) ->
     Counts = [
         'case'(map_key_present(F, v("Value")), [
@@ -1921,11 +2033,13 @@ repr_field_encode({enum, Desc}, Val, _Flavor, Plan, Enums, Suffix) ->
 repr_field_encode({struct, {ref, TypesMod, Local}}, Val, Flavor, Plan, _Enums, _Suffix) ->
     %% A map-mode nested struct is a map in every representation (the
     %% conversion engine never builds a record for it), so the record
-    %% chain reads it with the map encoder.
+    %% chain reads it with the map encoder; record-mode targets and sum
+    %% unions follow the parent's flavor (the sum's tagged tuple
+    %% carries the inner value in the parent's representation).
     NestedFlavor =
-        case Flavor =:= record andalso not nested_has_record(TypesMod, Local, Plan#tg_codec_plan.ctx) of
-            true -> map;
-            false -> Flavor
+        case nested_mode(TypesMod, Local, Plan#tg_codec_plan.ctx) of
+            {map, _} -> map;
+            _ -> Flavor
         end,
     repr_struct_call(encode, TypesMod, Local, Val, NestedFlavor, Plan);
 repr_field_encode({set, Elem, sets}, Val, Flavor, _Plan, Enums, _Suffix) ->
@@ -1942,10 +2056,13 @@ repr_field_encode(T, Val, Flavor, _Plan, Enums, _Suffix) ->
 %% its map decoder for atom keys, but a {map, binary} target's map
 %% decoder would mint atom keys the conversion never produces — its
 %% wire decoder IS its representation, so the nested call stays on the
-%% wire function. Record-mode targets follow the parent's flavor.
+%% wire function. Record-mode targets and sum unions follow the
+%% parent's flavor (the tagged tuple carries the inner value in the
+%% parent's representation, exactly what the descriptor engine's
+%% sum_from_wire builds).
 repr_nested_route(TypesMod, Local, Flavor, Ctx) ->
     case nested_mode(TypesMod, Local, Ctx) of
-        record ->
+        Mode when Mode =:= record; Mode =:= sum ->
             {repr, Flavor};
         {map, atom} ->
             {repr, map};
@@ -1958,14 +2075,27 @@ nested_mode(TypesMod, Local, Ctx) ->
         undefined ->
             record;
         Mod ->
-            case lists:search(fun(S) -> S#tg_struct.name =:= Local end, Mod#tg_module.structs) of
-                {value, S} ->
-                    case thrift_generator_ir:has_record(S) of
-                        true -> record;
-                        false -> {map, thrift_generator_ir:map_key_type(S)}
-                    end;
-                false ->
-                    record
+            nested_mode_of(Mod, Local)
+    end.
+
+%% The declared representation of one nested target: record-mode (and
+%% the sum unions' tagged tuple, routed like a record target) follow
+%% the parent's flavor; map-mode targets route by their key type.
+
+nested_mode_of(Mod, Local) ->
+    case lists:search(fun(S) -> S#tg_struct.name =:= Local end, Mod#tg_module.structs) of
+        {value, S} -> nested_mode_of(S);
+        false -> record
+    end.
+
+nested_mode_of(S) ->
+    case thrift_generator_ir:has_record(S) of
+        true ->
+            record;
+        false ->
+            case thrift_generator_ir:sum_mode(S) of
+                true -> sum;
+                false -> {map, thrift_generator_ir:map_key_type(S)}
             end
     end.
 
@@ -1984,9 +2114,6 @@ nested_module(TypesMod, Ctx) ->
         [] -> undefined;
         [M | _] -> M
     end.
-
-nested_has_record(TypesMod, Local, Ctx) ->
-    nested_mode(TypesMod, Local, Ctx) =:= record.
 
 %% Base-type value clauses: the same guards and payloads the wire
 %% chain's base clauses use, but matched against a bound value.

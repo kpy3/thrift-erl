@@ -56,6 +56,7 @@
     json_decode_heads_and_line_width/1,
     repr_direct_converters/1,
     repr_cross_module_wrappers/1,
+    union_sum_repr_codecs/1,
     onepass_cells_exist/1,
     repr_native_binary_encoders/1,
     repr_native_binary_decoders/1,
@@ -113,6 +114,7 @@ all() ->
         json_decode_heads_and_line_width,
         repr_direct_converters,
         repr_cross_module_wrappers,
+        union_sum_repr_codecs,
         onepass_cells_exist,
         repr_native_binary_encoders,
         repr_native_binary_decoders,
@@ -1054,6 +1056,240 @@ repr_cross_module_wrappers(Config) ->
         [root_types, included_types]
     ),
     ok.
+
+%% Sum-mode unions, empty unions and exceptions nested inside structs:
+%% every parent's repr chain calls the nested family, so each of these
+%% definitions must carry one — a missing member is a generated module
+%% that fails to compile. The case generates the union_type => sum
+%% emission, compiles it, and compares the one-pass repr decoders and
+%% the sum encode entries against the two-pass baseline for every
+%% representation, including the malformed-union error terms.
+
+union_sum_repr_codecs(Config) ->
+    _ = write_snippet(
+        Config,
+        "sumrepr_included.thrift",
+        <<"namespace erl suminc\nstruct Inner { 1: required i32 x }\n">>
+    ),
+    Root = write_snippet(
+        Config,
+        "sumrepr.thrift",
+        <<
+            "include \"sumrepr_included.thrift\"\n"
+            "namespace erl sumrepr\n"
+            "struct Inner { 1: required i32 x }\n"
+            "union U { 1: Inner a, 2: string b }\n"
+            "union EmptyS {}\n"
+            "union EmptyR {} (erl.union_type = \"record\")\n"
+            "exception Ex { 1: string msg }\n"
+            "struct Outer {\n"
+            "  1: required U u,\n"
+            "  2: optional list<U> us,\n"
+            "  3: optional set<U> uset,\n"
+            "  4: optional EmptyR er,\n"
+            "  5: optional Ex ex\n"
+            "}\n"
+        >>
+    ),
+    {ok, Loaded} = thrift_generator_loader:load(Root),
+    {ok, Model} = thrift_generator_semantic:analyze(Loaded, #{union_type => sum}),
+    %% the regression itself: the parents' chains reference the nested
+    %% families, so an unemitted member is a compile failure
+    Compiled = thrift_generator_emitter:compile_sources(Model),
+    ?assertNot(
+        lists:any(
+            fun
+                ({error, _}) -> true;
+                (_) -> false
+            end,
+            Compiled
+        )
+    ),
+    lists:foreach(
+        fun({ok, Name, Beam}) ->
+            {module, Name} = code:load_binary(Name, atom_to_list(Name) ++ ".erl", Beam)
+        end,
+        Compiled
+    ),
+    lists:foreach(
+        fun(TypesMod) ->
+            _ = persistent_term:erase({thrift_runtime_record, repr_mfa, TypesMod}),
+            _ = persistent_term:erase({thrift_runtime_binary, repr_codec_mfa, TypesMod})
+        end,
+        [sumrepr_types, suminc_types]
+    ),
+    %% sum unions stay on the two-pass path at the top level: the index
+    %% names no sum-union family
+    ?assertEqual(error, sumrepr_types:binary_repr_codec(<<"U">>, record)),
+    ?assertEqual(error, sumrepr_types:binary_repr_codec(<<"U">>, map)),
+    ?assertMatch({ok, _}, sumrepr_types:binary_repr_codec(<<"Outer">>, record)),
+    TypesMod = sumrepr_types,
+    U = {struct, {ref, TypesMod, <<"U">>}},
+    Outer = {struct, {ref, TypesMod, <<"Outer">>}},
+    %% -- one-pass repr decodes vs the two-pass baseline, per repr --
+    UB = sum_bytes(TypesMod),
+    OB = outer_bytes(TypesMod),
+    Reprs =
+        case thrift_runtime_native:supported() of
+            true -> [record, map, struct, native];
+            false -> [record, map, struct]
+        end,
+    lists:foreach(
+        fun(Repr) ->
+            DecName = binary_to_atom(
+                <<"decode_sumrepr_u_wire_", (atom_to_binary(Repr, utf8))/binary>>, utf8
+            ),
+            ?assertEqual(
+                two_pass_decode(U, UB, Repr),
+                normalize(TypesMod:DecName(UB))
+            ),
+            OuterDecName = binary_to_atom(
+                <<"decode_sumrepr_outer_wire_", (atom_to_binary(Repr, utf8))/binary>>, utf8
+            ),
+            ?assertEqual(
+                two_pass_decode(Outer, OB, Repr),
+                normalize(TypesMod:OuterDecName(OB))
+            )
+        end,
+        Reprs
+    ),
+    %% -- malformed unions: the invalid_union error term is exact --
+    Bad0 = <<0>>,
+    Bad2 = <<12, 0, 1, 8, 0, 1, 0, 0, 0, 42, 0, 11, 0, 2, 0, 0, 0, 2, "hi", 0>>,
+    lists:foreach(
+        fun(Bytes) ->
+            ?assertEqual(
+                two_pass_decode(U, Bytes, record),
+                normalize(TypesMod:decode_sumrepr_u_wire_record(Bytes))
+            ),
+            ?assertEqual(
+                two_pass_decode(U, Bytes, map),
+                normalize(TypesMod:decode_sumrepr_u_wire_map(Bytes))
+            )
+        end,
+        [Bad0, Bad2]
+    ),
+    %% -- the record-mode empty union: decode matches, encode errors
+    %% union_empty like the two-pass path --
+    ES = {struct, {ref, TypesMod, <<"EmptyS">>}},
+    ER = {struct, {ref, TypesMod, <<"EmptyR">>}},
+    ERBytes = <<12, 0, 1, 0, 0>>,
+    ?assertEqual(
+        two_pass_decode(ER, ERBytes, record),
+        normalize(TypesMod:decode_sumrepr_empty_r_wire_record(ERBytes))
+    ),
+    ?assertEqual(
+        two_pass_encode(ER, {sumrepr_emptyr}),
+        TypesMod:encode_sumrepr_empty_r_wire_from_record({sumrepr_emptyr})
+    ),
+    %% the sum-mode empty union has no valid value: every encode answers
+    %% the value_does_not_match_type the descriptor engine raises, and
+    %% every decode answers invalid_union
+    ?assertEqual(
+        two_pass_encode(ES, {tag, 1}),
+        TypesMod:encode_sumrepr_empty_s_wire_from_record({tag, 1})
+    ),
+    ?assertEqual(
+        two_pass_encode(ES, {sumrepr_emptys}),
+        TypesMod:encode_sumrepr_empty_s_wire_from_record({sumrepr_emptys})
+    ),
+    ?assertEqual(
+        two_pass_decode(ES, ERBytes, record),
+        normalize(TypesMod:decode_sumrepr_empty_s_wire_record(ERBytes))
+    ),
+    ?assertEqual(
+        two_pass_decode(ES, ERBytes, map),
+        normalize(TypesMod:decode_sumrepr_empty_s_wire_map(ERBytes))
+    ),
+    %% -- the sum encode entries produce the two-pass bytes --
+    {ok, UA} = two_pass_encode(U, {a, {sumrepr_inner, 42}}),
+    {ok, UB2} = two_pass_encode(U, {b, <<"hi">>}),
+    {ok, UB3} = two_pass_encode(U, {a, #{x => 42}}),
+    ?assertEqual({ok, UA}, sum_entry(TypesMod, encode_sumrepr_u_wire_from_record, {a, {sumrepr_inner, 42}})),
+    ?assertEqual({ok, UB2}, sum_entry(TypesMod, encode_sumrepr_u_wire_from_record, {b, <<"hi">>})),
+    ?assertEqual({ok, UB3}, sum_entry(TypesMod, encode_sumrepr_u_wire_from_map, {a, #{x => 42}})),
+    %% -- the fallthrough error terms mirror sum_to_wire --
+    ?assertEqual(
+        two_pass_encode(U, {unknown, 1}),
+        TypesMod:encode_sumrepr_u_wire_from_record({unknown, 1})
+    ),
+    ?assertEqual(
+        two_pass_encode(U, {<<"a">>, 1}),
+        TypesMod:encode_sumrepr_u_wire_from_record({<<"a">>, 1})
+    ),
+    ?assertEqual(
+        two_pass_encode(U, 42),
+        TypesMod:encode_sumrepr_u_wire_from_record(42)
+    ),
+    lists:foreach(
+        fun(TypesM) ->
+            _ = persistent_term:erase({thrift_runtime_record, repr_mfa, TypesM}),
+            _ = persistent_term:erase({thrift_runtime_binary, repr_codec_mfa, TypesM})
+        end,
+        [sumrepr_types, suminc_types]
+    ),
+    ok.
+
+sum_entry(TypesMod, Name, Value) ->
+    case TypesMod:Name(Value) of
+        {ok, Bytes} -> {ok, iolist_to_binary(Bytes)};
+        {error, _} = Error -> Error
+    end.
+
+%% The two-pass baseline: wire decode to the wire map, then the
+%% representation conversion (the facade's decode_repr step), with the
+%% invalid_union data condition caught into its error tuple.
+
+two_pass_decode(Desc, Bytes, Repr) ->
+    case thrift_runtime_binary:decode(Desc, Bytes) of
+        {ok, W, <<>>} ->
+            try
+                {ok, thrift_runtime_record:from_wire(Desc, W, Repr)}
+            catch
+                error:{invalid_union, Map} -> {error, {invalid_union, Map}}
+            end;
+        {ok, _W, _Rest} ->
+            {error, trailing};
+        more ->
+            {error, truncated};
+        {error, _} = Error ->
+            Error
+    end.
+
+two_pass_encode(Desc, V) ->
+    try thrift_runtime_record:to_wire(Desc, V) of
+        W ->
+            case thrift_runtime_binary:encode(Desc, W) of
+                {ok, IoData} -> {ok, iolist_to_binary(IoData)};
+                {error, _} = Error -> Error
+            end
+    catch
+        error:{value_does_not_match_type, Bad} ->
+            {error, {value_does_not_match_type, Bad}}
+    end.
+
+normalize({ok, V, <<>>}) ->
+    {ok, V};
+normalize({ok, _V, _Rest}) ->
+    {error, trailing};
+normalize(more) ->
+    {error, truncated};
+normalize(Result) ->
+    Result.
+
+sum_bytes(TypesMod) ->
+    {ok, Bytes} = thrift_runtime:encode(
+        {struct, {ref, TypesMod, <<"U">>}},
+        {a, {sumrepr_inner, 42}},
+        #{}
+    ),
+    Bytes.
+
+outer_bytes(TypesMod) ->
+    Value =
+        {sumrepr_outer, {a, {sumrepr_inner, 42}}, [{b, <<"hi">>}], [], undefined, {sumrepr_ex, <<"boom">>}},
+    {ok, Bytes} = thrift_runtime:encode({struct, {ref, TypesMod, <<"Outer">>}}, Value, #{}),
+    Bytes.
 
 %% The flat accumulator chain in repr_to_wire/repr_from_wire MUST stay
 %% flat: embedding it into case branches doubles the form tree per

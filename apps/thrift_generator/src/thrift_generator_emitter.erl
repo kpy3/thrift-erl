@@ -418,8 +418,14 @@ sum_type_node(S, Ctx) ->
      || F <- S#tg_struct.fields
     ],
     case Tuples of
-        [One] -> One;
-        Many -> {type, Anno, union, Many}
+        [] ->
+            %% No variant can exist; `no_return' is Erlang's uninhabited
+            %% type (an empty union type literal is not expressible).
+            {atom, Anno, no_return};
+        [One] ->
+            One;
+        Many ->
+            {type, Anno, union, Many}
     end.
 
 -spec enum_type_node(#tg_enum{}) -> ast().
