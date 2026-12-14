@@ -39,7 +39,7 @@ that spell the same subset differently produce byte-identical output
 and `check` freshness compares equal.
 """.
 
--export([normalize/1]).
+-export([normalize/1, all_protocols/0]).
 
 -spec normalize(term()) ->
     {ok, thrift_generator:generate_opts()}
@@ -66,8 +66,18 @@ axes() ->
         set => {[list, sets, ordset], list},
         typedef_type => {[alias, nominal], alias},
         enum_case => {[preserve, lower], preserve},
-        protocols => {[binary, compact, json], [binary]}
+        protocols => {all_protocols(), [binary]}
     }.
+
+-doc """
+The canonical protocol subset in the fixed `binary, compact, json`
+order — the allowed values of the `protocols' axis and the canonical
+spelling every consumer (canonicalization, the emitter's full-surface
+conveniences, the codec plan) shares.
+""".
+-spec all_protocols() -> [binary | compact | json].
+all_protocols() ->
+    [binary, compact, json].
 
 %% The canonical form of a fully-defaulted map: the `protocols' subset
 %% loses duplicates and lands in the fixed `binary, compact, json'
@@ -78,7 +88,7 @@ canonical(Opts) ->
     Opts#{protocols := canonical_protocols(maps:get(protocols, Opts))}.
 
 canonical_protocols(Protocols) ->
-    [P || P <- [binary, compact, json], lists:member(P, Protocols)].
+    [P || P <- all_protocols(), lists:member(P, Protocols)].
 
 -spec defaults() -> thrift_generator:generate_opts().
 defaults() ->
@@ -107,7 +117,8 @@ error_for(Key, Value) ->
 valid_value(out_dir, Value) ->
     is_binary(Value) orelse (is_list(Value) andalso io_lib:deep_char_list(Value));
 valid_value(protocols, Value) ->
-    is_list(Value) andalso Value =/= [] andalso valid_protocols(Value);
+    {Allowed, _Default} = maps:get(protocols, axes()),
+    is_list(Value) andalso Value =/= [] andalso valid_protocols(Value, Allowed);
 valid_value(Key, Value) when is_atom(Value) ->
     {Allowed, _Default} = maps:get(Key, axes()),
     lists:member(Value, Allowed);
@@ -117,10 +128,9 @@ valid_value(_Key, _Value) ->
 %% A proper, non-empty list of known protocol atoms; a non-list or an
 %% improper tail answers false instead of crashing the validation.
 
-valid_protocols([P | Rest]) ->
-    {Allowed, _Default} = maps:get(protocols, axes()),
-    lists:member(P, Allowed) andalso valid_protocols(Rest);
-valid_protocols([]) ->
+valid_protocols([P | Rest], Allowed) ->
+    lists:member(P, Allowed) andalso valid_protocols(Rest, Allowed);
+valid_protocols([], _Allowed) ->
     true;
-valid_protocols(_) ->
+valid_protocols(_, _Allowed) ->
     false.

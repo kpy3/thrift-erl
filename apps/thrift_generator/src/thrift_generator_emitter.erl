@@ -125,7 +125,7 @@ two-argument forms take the selected subset.
 """.
 -spec sources(#tg_model{}) -> [source()].
 sources(Model) ->
-    sources(Model, [binary, compact, json]).
+    sources(Model, thrift_generator_options:all_protocols()).
 
 -doc "Renders the generated modules carrying only the selected protocols' codecs.".
 -spec sources(#tg_model{}, [binary | compact | json]) -> [source()].
@@ -146,7 +146,7 @@ sources(Model, Protocols) ->
 -doc "Compiles every generated module in memory (`compile:forms`), all three protocols.".
 -spec compile_sources(#tg_model{}) -> [compiled()].
 compile_sources(Model) ->
-    compile_sources(Model, [binary, compact, json]).
+    compile_sources(Model, thrift_generator_options:all_protocols()).
 
 -doc "Compiles the generated modules carrying only the selected protocols' codecs.".
 -spec compile_sources(#tg_model{}, [binary | compact | json]) -> [compiled()].
@@ -208,9 +208,6 @@ module_sources(Mod, Ctx, Protocols) ->
 types_forms(Mod, Ctx, Protocols) ->
     TypesMod = thrift_generator_names:types_module_atom(Mod#tg_module.name),
     Plan = thrift_generator_codec_plan:build(Mod, Ctx, Protocols),
-    Wire = lists:member(wire, Plan#tg_codec_plan.protocols),
-    Compact = lists:member(compact, Plan#tg_codec_plan.protocols),
-    Json = lists:member(json, Plan#tg_codec_plan.protocols),
     Exports =
         exports_forms([
             {struct_info, 1},
@@ -226,28 +223,7 @@ types_forms(Mod, Ctx, Protocols) ->
             {descriptor, 1}
         ]) ++
             [export_type_form(type_alias_entries(Mod))] ++
-            case Wire of
-                true ->
-                    exports_forms(thrift_generator_codec_common:export_entries(wire, Plan)) ++
-                        exports_forms(
-                            thrift_generator_codec:repr_encode_export_entries(Plan) ++
-                                thrift_generator_codec:repr_index_entries(Mod)
-                        );
-                false ->
-                    []
-            end ++
-            case Compact of
-                true ->
-                    exports_forms(thrift_generator_codec_common:export_entries(compact, Plan));
-                false ->
-                    []
-            end ++
-            case Json of
-                true ->
-                    exports_forms(thrift_generator_codec_common:export_entries(json, Plan));
-                false ->
-                    []
-            end ++
+            lists:append([backend_exports(P, Plan, Mod) || P <- Plan#tg_codec_plan.protocols]) ++
             exports_forms(enum_helper_entries(Mod)) ++
             exports_forms(const_entries(Mod)),
     header(TypesMod, Mod#tg_module.path) ++
@@ -259,21 +235,37 @@ types_forms(Mod, Ctx, Protocols) ->
         service_info_forms(Mod, Ctx, Plan) ++
         record_fields_forms(Mod) ++
         schema_codec_forms(Mod, Ctx) ++
-        case Wire of
-            true -> thrift_generator_codec:module_forms(Plan);
-            false -> []
-        end ++
-        case Compact of
-            true -> thrift_generator_codec_compact:module_forms(Plan);
-            false -> []
-        end ++
-        case Json of
-            true -> thrift_generator_codec_json:module_forms(Plan);
-            false -> []
-        end ++
+        lists:append([backend_forms(P, Plan) || P <- Plan#tg_codec_plan.protocols]) ++
         enum_helper_forms(Mod) ++
         typedef_forms(Mod, Ctx) ++
         const_forms(Mod).
+
+%% The export entries of one selected protocol's backend: the wire
+%% backend also exports the repr converters and the repr index — the
+%% one-pass representation fast path rides the wire protocol. The plan
+%% carries only the selected protocols (fixed wire, compact, json
+%% order), so the comprehension in types_forms never consults a missing
+%% codec-name table.
+
+-spec backend_exports(wire | compact | json, #tg_codec_plan{}, #tg_module{}) -> items().
+backend_exports(wire, Plan, Mod) ->
+    exports_forms(thrift_generator_codec_common:export_entries(wire, Plan)) ++
+        exports_forms(
+            thrift_generator_codec:repr_encode_export_entries(Plan) ++
+                thrift_generator_codec:repr_index_entries(Mod)
+        );
+backend_exports(Protocol, Plan, _Mod) ->
+    exports_forms(thrift_generator_codec_common:export_entries(Protocol, Plan)).
+
+%% The forms of one selected protocol's backend module.
+
+-spec backend_forms(wire | compact | json, #tg_codec_plan{}) -> items().
+backend_forms(wire, Plan) ->
+    thrift_generator_codec:module_forms(Plan);
+backend_forms(compact, Plan) ->
+    thrift_generator_codec_compact:module_forms(Plan);
+backend_forms(json, Plan) ->
+    thrift_generator_codec_json:module_forms(Plan).
 
 %%--------------------------------------------------------------------
 %% Type definitions

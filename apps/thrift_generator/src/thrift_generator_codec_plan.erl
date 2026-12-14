@@ -54,7 +54,8 @@ build(Mod, Ctx, Protocols) ->
     Containers = lists:usort(
         lists:append([thrift_generator_codec_common:containers(T) || T <- WireTypes])
     ),
-    PlanProtocols = [plan_protocol(P) || P <- [binary, compact, json], lists:member(P, Protocols)],
+    PlanProtocols =
+        [plan_protocol(P) || P <- thrift_generator_options:all_protocols(), lists:member(P, Protocols)],
     CodecNames = maps:from_list([
         {Protocol, codec_names(Protocol, Mod#tg_module.structs ++ RpcStructs, Ctx)}
      || Protocol <- PlanProtocols

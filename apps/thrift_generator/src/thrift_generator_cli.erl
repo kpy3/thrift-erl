@@ -132,16 +132,16 @@ run("clean", Parsed, _Options) ->
 -spec gen_opts(argparse:arg_map(), #{progname => string()}) -> thrift_generator:generate_opts().
 gen_opts(Parsed, Options) ->
     Base = maps:with([out_dir, repr, union_type, set, typedef_type, enum_case], Parsed),
-    Base#{protocols => protocols_opt(maps:get(protocols, Parsed), Options)}.
+    Base#{
+        protocols => protocols_opt(maps:get(protocols, Parsed, <<"binary">>), Options)
+    }.
 
 %% Unknown or empty names are usage errors here, mirroring argparse's
 %% treatment of bad `{atom, [...]}': choices; the library normalizer
 %% never sees a half-converted value. `protocols_opt' is exercised
 %% through the exported gen_opts/2 (see the command/0 note).
 
--spec protocols_opt(binary() | undefined, #{progname => string()}) -> [binary | compact | json].
-protocols_opt(undefined, _Options) ->
-    [binary];
+-spec protocols_opt(binary(), #{progname => string()}) -> [binary | compact | json].
 protocols_opt(Raw, Options) ->
     Tokens = string:split(unicode:characters_to_list(Raw), ",", all),
     Trimmed = [string:trim(Token) || Token <- Tokens],

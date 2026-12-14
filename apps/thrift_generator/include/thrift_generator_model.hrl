@@ -196,8 +196,11 @@
     %% The protocols this invocation selected, in the plan's internal
     %% naming (`wire' is the user-facing `binary'), fixed `wire, compact,
     %% json' order. Drives which codec-name tables are built and which
-    %% backends the emitter runs; protocols left out emit nothing.
-    protocols = [wire, compact, json] :: [wire | compact | json],
+    %% backends the emitter runs; protocols left out emit nothing. The
+    %% empty default is fail-fast: the only constructor (build/3) always
+    %% sets the subset, and a forgotten field must not read as "all
+    %% three".
+    protocols = [] :: [wire | compact | json],
     %% Protocol -> wire struct name -> {Encode, Decode} (selected
     %% protocols only).
     codec_names = #{} :: #{wire | compact | json => #{binary() => {atom(), atom()}}}
