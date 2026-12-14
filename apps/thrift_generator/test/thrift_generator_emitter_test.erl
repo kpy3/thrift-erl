@@ -53,6 +53,8 @@
     native_representation_test/0,
     repr_option_test/0,
     option_axes_test/0,
+    protocols_binary_subset_test/0,
+    protocols_compact_only_subset_test/0,
     doc_pipeline_test/0,
     record_name_annotation_test/0,
     enum_case_test/0
@@ -118,12 +120,79 @@ generate() ->
     ),
     Results.
 
+%% Same pipeline for an explicit protocols subset (the invocation-wide
+%% `protocols' axis; the one-arity forms mean all three protocols).
+
+-spec generate_protocols([binary | compact | json]) -> [thrift_generator_emitter:compiled()].
+generate_protocols(Protocols) ->
+    {ok, Doc} = thrift_generator_idl:parse_string(?SNIPPET),
+    Loaded = [#tg_loaded{name = <<"t">>, path = <<"t.thrift">>, includes = [], doc = Doc}],
+    {ok, Model} = thrift_generator_semantic:analyze(Loaded),
+    Results = thrift_generator_emitter:compile_sources(Model, Protocols),
+    lists:foreach(
+        fun
+            ({ok, Name, Beam}) -> {module, Name} = code:load_binary(Name, atom_to_list(Name), Beam);
+            ({error, {Name, Errors}}) -> erlang:error({generated_module, Name, Errors})
+        end,
+        Results
+    ),
+    Results.
+
 %%--------------------------------------------------------------------
 
 compile_all_modules_test() ->
     Results = generate(),
     Names = [Name || {ok, Name, _} <- Results],
     ?assertEqual([t_svc_client, t_svc_handler, t_svc_server, t_types, t_types_repr], lists:sort(Names)),
+    ok.
+
+%% The invocation-wide `protocols' axis: a subset strips the left-out
+%% protocols' specialized codecs entirely — no heads, no exports, a
+%% single-hook service_info codecs map — while the schema codec facade,
+%% the introspection surface and the repr converters stay
+%% protocol-independent. The default subset (binary only) is the
+%% byte-economical one; the left-out protocols keep working through the
+%% runtime's generic descriptor engines.
+
+protocols_binary_subset_test() ->
+    {ok, Model} = analyze_model(?SNIPPET),
+    TypesSrc = entry_source(t_types, thrift_generator_emitter:sources(Model, [binary])),
+    ?assertEqual(nomatch, binary:match(TypesSrc, <<"_compact">>)),
+    ?assertEqual(nomatch, binary:match(TypesSrc, <<"_json">>)),
+    ?assertNotEqual(nomatch, binary:match(TypesSrc, <<"binary_repr_codec">>)),
+    generate_protocols([binary]),
+    %% the service_info codecs map carries exactly the binary hook
+    #{<<"Svc">> := Info} = t_types:service_info(),
+    #{codecs := PingCodecs} = maps:get(<<"ping">>, Info),
+    ?assertEqual([thrift_runtime_binary], maps:keys(PingCodecs)),
+    %% the binary facade roundtrip rides the one-pass repr codecs
+    {ok, Bin} = t_types:encode(inner, #{name => <<"x">>}),
+    ?assertEqual({ok, #{name => <<"x">>}}, t_types:decode(inner, Bin, #{repr => map})),
+    ok.
+
+%% The compact-only subset: no wire heads and no binary_repr_codec
+%% index at all, yet the binary facade still answers — encode retries
+%% through the two-pass engines (the missing repr-codec entry is a
+%% miss, not a failure) and decode follows the same contract — and the
+%% repr conversion surface is intact. The service_info codecs map
+%% carries the compact hook only, so an RPC over the binary protocol
+%% dispatches through the descriptor path.
+
+protocols_compact_only_subset_test() ->
+    {ok, Model} = analyze_model(?SNIPPET),
+    TypesSrc = entry_source(t_types, thrift_generator_emitter:sources(Model, [compact])),
+    ?assertEqual(nomatch, binary:match(TypesSrc, <<"_wire">>)),
+    ?assertEqual(nomatch, binary:match(TypesSrc, <<"binary_repr_codec">>)),
+    ?assertNotEqual(nomatch, binary:match(TypesSrc, <<"_compact">>)),
+    generate_protocols([compact]),
+    #{<<"Svc">> := Info} = t_types:service_info(),
+    #{codecs := PingCodecs} = maps:get(<<"ping">>, Info),
+    ?assertEqual([thrift_runtime_compact], maps:keys(PingCodecs)),
+    %% binary facade through the two-pass fallback, identical answer
+    {ok, Bin} = t_types:encode(inner, #{name => <<"x">>}),
+    ?assertEqual({ok, #{name => <<"x">>}}, t_types:decode(inner, Bin, #{repr => map})),
+    %% conversion is protocol-independent
+    ?assertEqual({ok, {inner, <<"x">>}}, t_types:convert(inner, #{name => <<"x">>}, record)),
     ok.
 
 %% The IR layer lowers model types to wire descriptors against the

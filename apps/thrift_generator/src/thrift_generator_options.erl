@@ -23,14 +23,20 @@
 Strict normalizer for the generator options map.
 
 `normalize/1` accepts only the known keys — `out_dir`, `repr`,
-`union_type`, `set`, `typedef_type` and `enum_case` — fills every
-missing key with its default and returns the complete map. Anything
-else is an error, reported deterministically (keys are checked in
-sorted order, so the reported error is always the first one):
+`union_type`, `set`, `typedef_type`, `enum_case` and `protocols` —
+fills every missing key with its default and returns the complete map.
+Anything else is an error, reported deterministically (keys are checked
+in sorted order, so the reported error is always the first one):
 
 - a non-map argument is `{error, {bad_option, {options, Value, [map]}}}`;
 - an unknown key is `{error, {unknown_option, Key}}`;
 - a bad value is `{error, {bad_option, {Key, Value, Allowed}}}`.
+
+`protocols` is the one non-enum, non-string axis: a non-empty proper
+list of protocol atoms. An accepted list is canonicalized — duplicates
+dropped, members ordered `binary, compact, json` — so two invocations
+that spell the same subset differently produce byte-identical output
+and `check` freshness compares equal.
 """.
 
 -export([normalize/1]).
@@ -40,15 +46,16 @@ sorted order, so the reported error is always the first one):
     | {error, {unknown_option, atom()} | {bad_option, {atom(), term(), [atom()]}}}.
 normalize(Options) when is_map(Options) ->
     case first_error(lists:sort(maps:keys(Options)), Options) of
-        ok -> {ok, maps:merge(defaults(), Options)};
+        ok -> {ok, canonical(maps:merge(defaults(), Options))};
         {error, _} = Error -> Error
     end;
 normalize(Options) ->
     {error, {bad_option, {options, Options, [map]}}}.
 
-%% Allowed values and defaults for every key; `out_dir' is the only
-%% non-enum key: it takes any valid filename chardata (a flat or deep
-%% string list, or a binary).
+%% Allowed values and defaults for every key; `out_dir' takes any valid
+%% filename chardata (a flat or deep string list, or a binary) and
+%% `protocols' takes a non-empty list of protocol atoms — every other
+%% key is a plain enum atom.
 
 -spec axes() -> #{atom() => {[atom()], term()}}.
 axes() ->
@@ -58,8 +65,20 @@ axes() ->
         union_type => {[record, sum], record},
         set => {[list, sets, ordset], list},
         typedef_type => {[alias, nominal], alias},
-        enum_case => {[preserve, lower], preserve}
+        enum_case => {[preserve, lower], preserve},
+        protocols => {[binary, compact, json], [binary]}
     }.
+
+%% The canonical form of a fully-defaulted map: the `protocols' subset
+%% loses duplicates and lands in the fixed `binary, compact, json'
+%% order, so equal subsets compare equal however they were spelled.
+
+-spec canonical(thrift_generator:generate_opts()) -> thrift_generator:generate_opts().
+canonical(Opts) ->
+    Opts#{protocols := canonical_protocols(maps:get(protocols, Opts))}.
+
+canonical_protocols(Protocols) ->
+    [P || P <- [binary, compact, json], lists:member(P, Protocols)].
 
 -spec defaults() -> thrift_generator:generate_opts().
 defaults() ->
@@ -87,8 +106,21 @@ error_for(Key, Value) ->
 -spec valid_value(atom(), term()) -> boolean().
 valid_value(out_dir, Value) ->
     is_binary(Value) orelse (is_list(Value) andalso io_lib:deep_char_list(Value));
+valid_value(protocols, Value) ->
+    is_list(Value) andalso Value =/= [] andalso valid_protocols(Value);
 valid_value(Key, Value) when is_atom(Value) ->
     {Allowed, _Default} = maps:get(Key, axes()),
     lists:member(Value, Allowed);
 valid_value(_Key, _Value) ->
+    false.
+
+%% A proper, non-empty list of known protocol atoms; a non-list or an
+%% improper tail answers false instead of crashing the validation.
+
+valid_protocols([P | Rest]) ->
+    {Allowed, _Default} = maps:get(protocols, axes()),
+    lists:member(P, Allowed) andalso valid_protocols(Rest);
+valid_protocols([]) ->
+    true;
+valid_protocols(_) ->
     false.

@@ -21,7 +21,8 @@ in the consumer's `rebar.config`:
 ```erlang
 {thrift, [
     {files, ["src/my_api.thrift"]},  %% required, one or more IDL files
-    {out_dir, "src"}                 %% optional, default "src"
+    {out_dir, "src"},                %% optional, default "src"
+    {protocols, [binary]}            %% optional, default [binary]
 ]}
 ```
 
@@ -35,7 +36,10 @@ default), `{union_type, record|sum}` (like `--union-type`,
 `{typedef_type, alias|nominal}` (like `--typedef-type`, `erl.type`)
 and `{enum_case, preserve|lower}` (like `--enum-case`,
 `erl.enum_case`); a file-wide namespace default overrides the option
-for its file.
+for its file. `{protocols, [binary|compact|json]}` is not an
+annotation axis: a non-empty subset naming which specialized wire
+codecs the types modules carry (default `[binary]`); left-out
+protocols keep working through the runtime's generic engines.
 
 `rebar3 thrift` regenerates the Erlang sources for every file; files
 whose content is already up to date are left untouched, so regenerating

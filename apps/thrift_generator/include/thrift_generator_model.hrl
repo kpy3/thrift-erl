@@ -193,7 +193,13 @@
     %% The binary/compact container inventory; JSON derives its own from
     %% wire_types with the unsupported-map cutoff.
     containers = [] :: [thrift_generator_codec_common:wire_type()],
-    %% Protocol -> wire struct name -> {Encode, Decode}.
+    %% The protocols this invocation selected, in the plan's internal
+    %% naming (`wire' is the user-facing `binary'), fixed `wire, compact,
+    %% json' order. Drives which codec-name tables are built and which
+    %% backends the emitter runs; protocols left out emit nothing.
+    protocols = [wire, compact, json] :: [wire | compact | json],
+    %% Protocol -> wire struct name -> {Encode, Decode} (selected
+    %% protocols only).
     codec_names = #{} :: #{wire | compact | json => #{binary() => {atom(), atom()}}}
 }).
 

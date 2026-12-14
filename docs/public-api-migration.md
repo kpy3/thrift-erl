@@ -10,13 +10,35 @@ the type-first facade.
 
 Every frontend — the library, the standalone CLI and the rebar3
 plugin — now feeds one validated options map: `out_dir` (default
-`"src"`) plus the five axes (`repr`, `union_type`, `set`,
-`typedef_type`, `enum_case`). Validation runs through a single
+`"src"`) plus the five annotation axes (`repr`, `union_type`, `set`,
+`typedef_type`, `enum_case`) and the codec-selection axis
+(`protocols`, default `[binary]`). Validation runs through a single
 normalizer, so a bad option fails everywhere with the same reason:
 `{error, {unknown_option, Key}}` for an unknown key and `{error,
 {bad_option, {Key, Value, Allowed}}}` for a bad value (a non-map
 options argument answers `{error, {bad_option, {options, Value,
 [map]}}}`).
+
+### Specialized codecs default to binary only
+
+The `protocols` axis selects which specialized wire codecs the
+generated types modules carry; the default is `[binary]`, where
+previous releases always emitted all three protocols. Generated code
+regenerated under the new default loses its compact and JSON codec
+heads and the corresponding `service_info` RPC hooks — RPCs over those
+protocols keep answering with identical bytes through the runtime's
+generic descriptor path, but without the one-pass fast path. To keep
+the previous full surface, generate with the wider subset:
+
+| Frontend | Full codec surface |
+|---|---|
+| Library | `generate(File, #{protocols => [binary, compact, json]})` |
+| CLI | `thrift_generator generate <file.thrift> --protocols binary,compact,json` |
+| Plugin | `{protocols, [binary, compact, json]}` in `{thrift, [...]}` |
+
+Freshness (`check`) tracks the axis like any other option value:
+artifacts generated with one subset are stale for an invocation with a
+different subset.
 
 ### Library
 

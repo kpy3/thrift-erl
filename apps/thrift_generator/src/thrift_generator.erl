@@ -35,18 +35,21 @@ the source, which the grammar consumes after the document's definitions.
 -export_type([generate_opts/0]).
 
 %% The invocation-wide option axes, normalized by
-%% thrift_generator_options:normalize/1. Each axis applies only to
-%% definitions without an explicit annotation of its own (`record'
-%% repr, `record' unions, `list' sets and `alias' typedefs inject
-%% nothing — the annotation-free defaults stay as they are); `out_dir'
-%% names the directory artifacts are written to (`src' by default).
+%% thrift_generator_options:normalize/1. The representation axes apply
+%% only to definitions without an explicit annotation of their own
+%% (`record' repr, `record' unions, `list' sets and `alias' typedefs
+%% inject nothing — the annotation-free defaults stay as they are);
+%% `out_dir' names the directory artifacts are written to (`src' by
+%% default) and `protocols' names the specialized wire codecs the
+%% generated types modules carry (`binary' only by default).
 -type generate_opts() :: #{
     out_dir => file:filename_all(),
     repr => record | map | native,
     union_type => record | sum,
     set => list | sets | ordset,
     typedef_type => alias | nominal,
-    enum_case => preserve | lower
+    enum_case => preserve | lower,
+    protocols => [binary | compact | json]
 }.
 
 -doc """
@@ -69,7 +72,12 @@ for unions without `erl.union_type`, `set` (`list`, the default,
 (`alias`, the default, or `nominal`) for typedefs without `erl.type`,
 and `enum_case` (`preserve`, the default, or `lower`) for enum members
 without `erl.enum_case`. A file-wide namespace default overrides the
-option for its file.
+option for its file. `protocols` (default `[binary]`) is not an
+annotation axis: it selects which specialized wire codecs the types
+modules carry — a non-empty subset of `binary`, `compact` and `json`.
+Protocols left out keep working through the runtime's generic
+descriptor engines (same bytes, no fast path), and the runtime's RPC
+dispatch falls back the same way for services.
 
 Invalid options — an unknown key, a bad value, a non-map — are
 returned as `{error, {unknown_option, Key}}` or
@@ -110,14 +118,16 @@ with_normalized(Options, Fun) ->
     end.
 
 %% Internal: the generate pipeline without writing, shared by
-%% generate and check through with_sources/3.
+%% generate and check through with_sources/3. The semantic pass gets
+%% the whole map (it reads its axes by key) and the emitter gets the
+%% canonical `protocols' subset.
 -spec sources(file:filename_all(), thrift_generator_semantic:generate_semantic_opts()) ->
     {ok, [thrift_generator_emitter:source()]} | {error, term()}.
 sources(ThriftFile, Opts) ->
     maybe
         {ok, Loaded} ?= thrift_generator_loader:load(ThriftFile),
         {ok, Model} ?= thrift_generator_semantic:analyze(Loaded, Opts),
-        {ok, thrift_generator_emitter:sources(Model)}
+        {ok, thrift_generator_emitter:sources(Model, maps:get(protocols, Opts))}
     else
         {error, Reason} -> {error, Reason};
         Other -> {error, Other}

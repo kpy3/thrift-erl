@@ -37,8 +37,8 @@ descriptor terms, which keeps the emitter declarative.
 """.
 
 -export([
-    sources/1,
-    compile_sources/1
+    sources/1, sources/2,
+    compile_sources/1, compile_sources/2
 ]).
 
 -export_type([compiled/0, source/0]).
@@ -112,9 +112,24 @@ descriptor terms, which keeps the emitter declarative.
 %% API
 %%--------------------------------------------------------------------
 
--doc "Renders every generated module as a source map with its hrl when present.".
+%% Every protocol the specialized codec backends can carry, in the
+%% user-facing naming — the full codec surface the one-argument
+%% sources/compile_sources conveniences render.
+
+-doc """
+Renders every generated module as a source map with its hrl when
+present, with the full codec surface (all three protocols) — the shape
+the codec, golden and emitter suites exercise. The invocation-wide
+default lives in `thrift_generator_options` (`binary` only); the
+two-argument forms take the selected subset.
+""".
 -spec sources(#tg_model{}) -> [source()].
 sources(Model) ->
+    sources(Model, [binary, compact, json]).
+
+-doc "Renders the generated modules carrying only the selected protocols' codecs.".
+-spec sources(#tg_model{}, [binary | compact | json]) -> [source()].
+sources(Model, Protocols) ->
     [
         #{
             module => Name,
@@ -125,28 +140,33 @@ sources(Model) ->
                     _ -> format(HrlForms)
                 end
         }
-     || {Name, Forms, HrlForms} <- module_triplets(Model)
+     || {Name, Forms, HrlForms} <- module_triplets(Model, Protocols)
     ].
 
--doc "Compiles every generated module in memory (`compile:forms`).".
+-doc "Compiles every generated module in memory (`compile:forms`), all three protocols.".
 -spec compile_sources(#tg_model{}) -> [compiled()].
 compile_sources(Model) ->
+    compile_sources(Model, [binary, compact, json]).
+
+-doc "Compiles the generated modules carrying only the selected protocols' codecs.".
+-spec compile_sources(#tg_model{}, [binary | compact | json]) -> [compiled()].
+compile_sources(Model, Protocols) ->
     [
         compile_one(Name, Forms)
-     || {Name, Forms} <- module_forms(Model)
+     || {Name, Forms} <- module_forms(Model, Protocols)
     ].
 
 %%--------------------------------------------------------------------
 %% Module assembly
 %%--------------------------------------------------------------------
 
--spec module_forms(#tg_model{}) -> [{module(), items()}].
-module_forms(Model) ->
-    [{Name, Forms} || {Name, Forms, _Hrl} <- module_triplets(Model)].
+-spec module_forms(#tg_model{}, [binary | compact | json]) -> [{module(), items()}].
+module_forms(Model, Protocols) ->
+    [{Name, Forms} || {Name, Forms, _Hrl} <- module_triplets(Model, Protocols)].
 
--spec module_triplets(#tg_model{}) ->
+-spec module_triplets(#tg_model{}, [binary | compact | json]) ->
     [{module(), items(), items() | undefined}].
-module_triplets(Model) ->
+module_triplets(Model, Protocols) ->
     Ctx0 = #ectx{
         modules = #{M#tg_module.name => M || M <- Model#tg_model.modules},
         type_modules =
@@ -157,20 +177,20 @@ module_triplets(Model) ->
         current = undefined
     },
     lists:append([
-        module_sources(Mod, Ctx0#ectx{current = Mod#tg_module.name})
+        module_sources(Mod, Ctx0#ectx{current = Mod#tg_module.name}, Protocols)
      || Mod <- Model#tg_model.modules
     ]).
 
--spec module_sources(#tg_module{}, #ectx{}) ->
+-spec module_sources(#tg_module{}, #ectx{}, [binary | compact | json]) ->
     [{module(), items(), items() | undefined}].
-module_sources(Mod, Ctx) ->
+module_sources(Mod, Ctx, Protocols) ->
     TypesMod = thrift_generator_names:types_module_atom(Mod#tg_module.name),
     ServiceForms = [
         thrift_generator_emitter_service:service_sources(Svc, Mod, Ctx)
      || Svc <- Mod#tg_module.services
     ],
     [
-        {TypesMod, types_forms(Mod, Ctx), types_hrl_forms(Mod, Ctx)}
+        {TypesMod, types_forms(Mod, Ctx, Protocols), types_hrl_forms(Mod, Ctx)}
         | lists:append(ServiceForms)
     ] ++ thrift_generator_emitter_repr:source_forms(Mod, Ctx).
 
@@ -178,10 +198,19 @@ module_sources(Mod, Ctx) ->
 %% <mod>_types.erl
 %%--------------------------------------------------------------------
 
--spec types_forms(#tg_module{}, #ectx{}) -> items().
-types_forms(Mod, Ctx) ->
+%% The types module of one module for the selected protocols: the
+%% descriptor/introspection surface and the schema codec facade are
+%% protocol-independent (left-out protocols ride the runtime's generic
+%% engines), while every specialized backend below them emits only when
+%% its protocol made the subset.
+
+-spec types_forms(#tg_module{}, #ectx{}, [binary | compact | json]) -> items().
+types_forms(Mod, Ctx, Protocols) ->
     TypesMod = thrift_generator_names:types_module_atom(Mod#tg_module.name),
-    Plan = thrift_generator_codec_plan:build(Mod, Ctx),
+    Plan = thrift_generator_codec_plan:build(Mod, Ctx, Protocols),
+    Wire = lists:member(wire, Plan#tg_codec_plan.protocols),
+    Compact = lists:member(compact, Plan#tg_codec_plan.protocols),
+    Json = lists:member(json, Plan#tg_codec_plan.protocols),
     Exports =
         exports_forms([
             {struct_info, 1},
@@ -197,19 +226,28 @@ types_forms(Mod, Ctx) ->
             {descriptor, 1}
         ]) ++
             [export_type_form(type_alias_entries(Mod))] ++
-            exports_forms(
-                thrift_generator_codec_common:export_entries(wire, Plan)
-            ) ++
-            exports_forms(
-                thrift_generator_codec:repr_encode_export_entries(Plan) ++
-                    thrift_generator_codec:repr_index_entries(Mod)
-            ) ++
-            exports_forms(
-                thrift_generator_codec_common:export_entries(compact, Plan)
-            ) ++
-            exports_forms(
-                thrift_generator_codec_common:export_entries(json, Plan)
-            ) ++
+            case Wire of
+                true ->
+                    exports_forms(thrift_generator_codec_common:export_entries(wire, Plan)) ++
+                        exports_forms(
+                            thrift_generator_codec:repr_encode_export_entries(Plan) ++
+                                thrift_generator_codec:repr_index_entries(Mod)
+                        );
+                false ->
+                    []
+            end ++
+            case Compact of
+                true ->
+                    exports_forms(thrift_generator_codec_common:export_entries(compact, Plan));
+                false ->
+                    []
+            end ++
+            case Json of
+                true ->
+                    exports_forms(thrift_generator_codec_common:export_entries(json, Plan));
+                false ->
+                    []
+            end ++
             exports_forms(enum_helper_entries(Mod)) ++
             exports_forms(const_entries(Mod)),
     header(TypesMod, Mod#tg_module.path) ++
@@ -221,9 +259,18 @@ types_forms(Mod, Ctx) ->
         service_info_forms(Mod, Ctx, Plan) ++
         record_fields_forms(Mod) ++
         schema_codec_forms(Mod, Ctx) ++
-        thrift_generator_codec:module_forms(Plan) ++
-        thrift_generator_codec_compact:module_forms(Plan) ++
-        thrift_generator_codec_json:module_forms(Plan) ++
+        case Wire of
+            true -> thrift_generator_codec:module_forms(Plan);
+            false -> []
+        end ++
+        case Compact of
+            true -> thrift_generator_codec_compact:module_forms(Plan);
+            false -> []
+        end ++
+        case Json of
+            true -> thrift_generator_codec_json:module_forms(Plan);
+            false -> []
+        end ++
         enum_helper_forms(Mod) ++
         typedef_forms(Mod, Ctx) ++
         const_forms(Mod).
@@ -1264,7 +1311,7 @@ service_entry(SvcName, [F | Rest], TypesMod, Ctx, Acc, Plan) ->
 rpc_codecs(SvcName, F, TypesMod, Plan) ->
     maps:from_list([
         rpc_codec_entry(Protocol, SvcName, F, TypesMod, Plan)
-     || Protocol <- [wire, compact, json]
+     || Protocol <- Plan#tg_codec_plan.protocols
     ]).
 
 -spec rpc_codec_entry(wire | compact | json, binary(), #tg_function{}, module(), #tg_codec_plan{}) ->

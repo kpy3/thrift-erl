@@ -30,16 +30,22 @@ instead of using the shared `containers` field.
 """.
 
 -export([
-    build/2,
+    build/3,
     codec_pair/3,
     struct_call/6
 ]).
 
 -include("thrift_generator_model.hrl").
 
--doc "Builds the codec emission plan of one types module.".
--spec build(#tg_module{}, #ectx{}) -> #tg_codec_plan{}.
-build(Mod, Ctx) ->
+-doc """
+Builds the codec emission plan of one types module. `Protocols' is the
+user-facing selected subset (`binary | compact | json', non-empty); it
+lands on the plan in the internal naming, and only the selected
+protocols get codec-name tables — the emitter runs only the backends
+the plan carries.
+""".
+-spec build(#tg_module{}, #ectx{}, [binary | compact | json]) -> #tg_codec_plan{}.
+build(Mod, Ctx, Protocols) ->
     Declared = [codec_struct(S, Ctx) || S <- Mod#tg_module.structs],
     RpcStructs = thrift_generator_codec_common:service_structs(Mod),
     Rpc = [codec_struct(S, Ctx) || S <- RpcStructs],
@@ -48,9 +54,10 @@ build(Mod, Ctx) ->
     Containers = lists:usort(
         lists:append([thrift_generator_codec_common:containers(T) || T <- WireTypes])
     ),
+    PlanProtocols = [plan_protocol(P) || P <- [binary, compact, json], lists:member(P, Protocols)],
     CodecNames = maps:from_list([
         {Protocol, codec_names(Protocol, Mod#tg_module.structs ++ RpcStructs, Ctx)}
-     || Protocol <- [wire, compact, json]
+     || Protocol <- PlanProtocols
     ]),
     #tg_codec_plan{
         module = Mod,
@@ -60,8 +67,16 @@ build(Mod, Ctx) ->
         wire_types = WireTypes,
         enums = Enums,
         containers = Containers,
+        protocols = PlanProtocols,
         codec_names = CodecNames
     }.
+
+%% The user-facing protocol atom to the plan's internal one: the wire
+%% codec family is the binary protocol.
+
+-spec plan_protocol(binary | compact | json) -> wire | compact | json.
+plan_protocol(binary) -> wire;
+plan_protocol(Protocol) -> Protocol.
 
 -spec codec_struct(#tg_struct{}, #ectx{}) -> #tg_codec_struct{}.
 codec_struct(S, Ctx) ->

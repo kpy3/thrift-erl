@@ -2677,6 +2677,19 @@ standalone_generate_check_clean(Config) ->
     {1, LegacyCheckOut} = run_cli(Escript, ["generate", Idl, "--check"], Work),
     assert_usage(LegacyCheckOut),
     {1, _} = run_cli(Escript, ["check", Idl, "--check"], Work),
+
+    %% the protocols axis through the real CLI: a wider subset adds the
+    %% compact specialized codecs, check tracks it like any other axis,
+    %% and a bad value is a usage error
+    {0, _} = run_cli(Escript, ["generate", Idl, "--protocols", "binary,compact"], Work),
+    {ok, WideBin} = file:read_file(Erl),
+    ?assertMatch({_, _}, binary:match(WideBin, <<"_compact">>)),
+    ?assertEqual(nomatch, binary:match(WideBin, <<"_json">>)),
+    {0, _} = run_cli(Escript, ["check", Idl, "--protocols", "binary,compact"], Work),
+    {1, BadProtocolsOut} = run_cli(
+        Escript, ["generate", Idl, "--protocols", "wire"], Work
+    ),
+    assert_usage(BadProtocolsOut),
     ok.
 
 %% Builds _build/prod/bin/thrift_generator from the repo root and

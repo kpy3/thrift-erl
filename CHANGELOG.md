@@ -47,6 +47,24 @@ shims (old → new tables in `docs/public-api-migration.md`):
   hooked clean provider validates `out_dir` through the same contract
   before deleting anything.
 
+Generated types modules now carry the specialized wire codecs of the
+selected `protocols` subset instead of always emitting all three
+protocols. The subset is a new axis on every frontend — the library's
+`protocols => [...]` option, the CLI's
+`--protocols binary,compact,json` flag, the plugin's
+`{protocols, [...]}` config key — and the default is `[binary]` only.
+Code regenerated under the default loses its compact and JSON codec
+heads and their `service_info` RPC hooks; RPCs over those protocols
+keep answering with identical bytes through the runtime's generic
+descriptor path (no one-pass fast path), and the schema facade's
+`#{protocol => compact | json}` rides the same generic engines either
+way. The subset is canonicalized (duplicates dropped, fixed
+`binary, compact, json` order), so `check` freshness compares equal
+spellings; artifacts generated with a different subset are stale, as
+for any other option change. To keep the previous full codec surface,
+generate with `protocols => [binary, compact, json]` (old → new table
+in `docs/public-api-migration.md`).
+
 The public codec API is finalized as one coherent, type-first surface;
 the transitional legacy forms are removed with no compatibility shims
 (see `docs/public-api-migration.md` for old → new call tables):

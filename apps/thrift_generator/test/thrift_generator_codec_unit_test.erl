@@ -130,7 +130,7 @@ export_entries_include_protocol_pairs_test() ->
         structs = [#tg_struct{kind = struct, name = <<"PingRequest">>, fields = []}]
     },
     Ctx = #ectx{modules = #{<<"demo">> => Mod}, current = <<"demo">>},
-    Plan = thrift_generator_codec_plan:build(Mod, Ctx),
+    Plan = thrift_generator_codec_plan:build(Mod, Ctx, [binary, compact, json]),
     ?assertEqual(
         [{binary_codec, 1}, {encode_ping_request_wire, 1}, {decode_ping_request_wire, 1}],
         thrift_generator_codec_common:export_entries(wire, Plan)
@@ -153,7 +153,7 @@ export_entries_include_protocol_pairs_test() ->
 export_entries_empty_module_test() ->
     Mod = #tg_module{name = <<"demo">>},
     Ctx = #ectx{modules = #{<<"demo">> => Mod}, current = <<"demo">>},
-    Plan = thrift_generator_codec_plan:build(Mod, Ctx),
+    Plan = thrift_generator_codec_plan:build(Mod, Ctx, [binary, compact, json]),
     ?assertEqual([{binary_codec, 1}], thrift_generator_codec_common:export_entries(wire, Plan)),
     ?assertEqual([{compact_codec, 1}], thrift_generator_codec_common:export_entries(compact, Plan)),
     ?assertEqual([{json_codec, 1}], thrift_generator_codec_common:export_entries(json, Plan)),
@@ -188,7 +188,7 @@ codec_plan_collects_shared_metadata_test() ->
         type_modules = #{<<"demo">> => demo_types},
         current = <<"demo">>
     },
-    Plan = thrift_generator_codec_plan:build(Mod, Ctx),
+    Plan = thrift_generator_codec_plan:build(Mod, Ctx, [binary, compact, json]),
     %% one declared entry; its field types are exactly the wire types
     %% struct_info/1 carries in each field descriptor
     [Declared] = Plan#tg_codec_plan.declared,
@@ -268,7 +268,7 @@ rpc_plan_preserves_shapes_test() ->
         type_modules = #{<<"demo">> => demo_types},
         current = <<"demo">>
     },
-    Plan = thrift_generator_codec_plan:build(Mod, Ctx),
+    Plan = thrift_generator_codec_plan:build(Mod, Ctx, [binary, compact, json]),
     %% oneway contributes only the params struct
     [OnlyParams] = Plan#tg_codec_plan.rpc,
     ?assertEqual(<<"Events$notify$params">>, OnlyParams#tg_codec_struct.struct#tg_struct.name),
@@ -293,7 +293,7 @@ struct_call_plan() ->
         type_modules = #{<<"demo">> => demo_types, <<"other">> => other_types},
         current = <<"demo">>
     },
-    thrift_generator_codec_plan:build(Mod, Ctx).
+    thrift_generator_codec_plan:build(Mod, Ctx, [binary, compact, json]).
 
 struct_call_local_binary_encode_test() ->
     Plan = struct_call_plan(),
@@ -775,7 +775,7 @@ plan_fixture(Mod) ->
         type_modules = #{Name => thrift_generator_names:types_module_atom(Name)},
         current = Name
     },
-    thrift_generator_codec_plan:build(Mod, Ctx).
+    thrift_generator_codec_plan:build(Mod, Ctx, [binary, compact, json]).
 
 forms_text(Forms) ->
     thrift_generator_emitter_syntax:format(Forms).

@@ -43,7 +43,8 @@ defaults_test() ->
             union_type => record,
             set => list,
             typedef_type => alias,
-            enum_case => preserve
+            enum_case => preserve,
+            protocols => [binary]
         }},
         rebar3_thrift:thrift_gen_opts([])
     ),
@@ -57,7 +58,8 @@ axes_test() ->
             union_type => sum,
             set => ordset,
             typedef_type => nominal,
-            enum_case => lower
+            enum_case => lower,
+            protocols => [binary]
         }},
         rebar3_thrift:thrift_gen_opts([
             {files, ["src/my_api.thrift"]},
@@ -66,6 +68,22 @@ axes_test() ->
             {set, ordset},
             {typedef_type, nominal},
             {enum_case, lower}
+        ])
+    ),
+    %% the protocols axis rides through the same shared normalizer
+    ?assertEqual(
+        {ok, #{
+            out_dir => "src",
+            repr => record,
+            union_type => record,
+            set => list,
+            typedef_type => alias,
+            enum_case => preserve,
+            protocols => [binary, compact]
+        }},
+        rebar3_thrift:thrift_gen_opts([
+            {files, ["src/my_api.thrift"]},
+            {protocols, [binary, compact]}
         ])
     ),
     %% an explicit out_dir rides through; the host-only `files' key
@@ -77,7 +95,8 @@ axes_test() ->
             union_type => record,
             set => list,
             typedef_type => alias,
-            enum_case => preserve
+            enum_case => preserve,
+            protocols => [binary]
         }},
         rebar3_thrift:thrift_gen_opts([
             {files, ["idl/my_api.thrift"]},

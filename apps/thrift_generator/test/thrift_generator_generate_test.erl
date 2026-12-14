@@ -33,6 +33,7 @@
     generate_check_missing_file_test/0,
     generate_check_repr_drift_test/0,
     generate_check_option_axes_test/0,
+    generate_protocols_default_test/0,
     generate_default_out_dir_test/0,
     generate_bad_opts_test/0,
     generate_skips_unchanged_test/0,
@@ -62,7 +63,8 @@ options_normalize_test() ->
         union_type => record,
         set => list,
         typedef_type => alias,
-        enum_case => preserve
+        enum_case => preserve,
+        protocols => [binary]
     },
     ?assertEqual({ok, Default}, thrift_generator_options:normalize(#{})),
     ?assertEqual(
@@ -90,6 +92,36 @@ options_normalize_test() ->
     ?assertEqual(
         {ok, Default#{enum_case => lower}},
         thrift_generator_options:normalize(#{enum_case => lower})
+    ),
+    %% protocols canonicalizes: duplicates drop and the subset lands in
+    %% the fixed binary, compact, json order however it was spelled
+    ?assertEqual(
+        {ok, Default#{protocols => [binary, json]}},
+        thrift_generator_options:normalize(#{protocols => [json, binary]})
+    ),
+    ?assertEqual(
+        {ok, Default#{protocols => [binary, compact, json]}},
+        thrift_generator_options:normalize(#{protocols => [json, compact, json, binary]})
+    ),
+    ?assertEqual(
+        {ok, Default#{protocols => [compact]}},
+        thrift_generator_options:normalize(#{protocols => [compact]})
+    ),
+    ?assertEqual(
+        {error, {bad_option, {protocols, [], [binary, compact, json]}}},
+        thrift_generator_options:normalize(#{protocols => []})
+    ),
+    ?assertEqual(
+        {error, {bad_option, {protocols, [wire], [binary, compact, json]}}},
+        thrift_generator_options:normalize(#{protocols => [wire]})
+    ),
+    ?assertEqual(
+        {error, {bad_option, {protocols, <<"binary">>, [binary, compact, json]}}},
+        thrift_generator_options:normalize(#{protocols => <<"binary">>})
+    ),
+    ?assertEqual(
+        {error, {bad_option, {protocols, [binary | 42], [binary, compact, json]}}},
+        thrift_generator_options:normalize(#{protocols => [binary | 42]})
     ),
     ?assertEqual(
         {error, {unknown_option, bogus}},
@@ -317,7 +349,10 @@ generate_default_out_dir_test() ->
 %% The /2 artifacts match the fixture output: the fixture files checked
 %% in next to this suite were generated with the Series-1 API
 %% (positional out dir) before the options unification; the Series-3
-%% unlinked client start refreshed the client fixture. Both sides are
+%% unlinked client start refreshed the client fixture. The generation
+%% pins the full codec surface explicitly (`protocols' defaults to
+%% `binary' only — see generate_protocols_default_test) so the fixture
+%% keeps covering all three backends. Both sides are
 %% compared as parsed forms with positions and map-field order
 %% normalized away: the project's eunit runs under cover, and a
 %% cover-compiled generator beam emits map literals in a different
@@ -331,8 +366,40 @@ generate_matches_fixture_test() ->
     try
         File = write_idl(Dir),
         OutDir = filename:join(Dir, "out"),
-        {ok, Generated} = thrift_generator:generate(File, #{out_dir => OutDir}),
+        Opts = #{out_dir => OutDir, protocols => [binary, compact, json]},
+        {ok, Generated} = thrift_generator:generate(File, Opts),
         ?assertEqual(fixture_forms(), artifact_forms(Generated)),
+        ?assertEqual(ok, thrift_generator:check(File, Opts)),
+        ok
+    after
+        rm_rf(Dir)
+    end.
+
+%% The default `protocols' subset is `binary' only: no compact/JSON
+%% codec exports or heads in the types module, the service_info codecs
+%% map carries the single binary hook, and `check` freshness tracks the
+%% axis (the same input with a wider subset is stale).
+
+generate_protocols_default_test() ->
+    Dir = tmp_dir(),
+    try
+        File = write_idl(Dir),
+        OutDir = filename:join(Dir, "out"),
+        {ok, Generated} = thrift_generator:generate(File, #{out_dir => OutDir}),
+        TypesSrc = entry_source(checkgate_types, Generated),
+        ?assertEqual(nomatch, binary:match(TypesSrc, <<"_compact">>)),
+        ?assertEqual(nomatch, binary:match(TypesSrc, <<"_json">>)),
+        ?assertNotEqual(nomatch, binary:match(TypesSrc, <<"binary_repr_codec">>)),
+        %% the service_info codecs map carries the single binary hook
+        ?assertNotEqual(nomatch, binary:match(TypesSrc, <<"thrift_runtime_binary =>">>)),
+        ?assertEqual(nomatch, binary:match(TypesSrc, <<"thrift_runtime_compact">>)),
+        ?assertEqual(nomatch, binary:match(TypesSrc, <<"thrift_runtime_json">>)),
+        %% a wider subset than the artifacts carry is drift like any
+        %% other option change
+        {error, {stale, Stale}} =
+            thrift_generator:check(File, #{out_dir => OutDir, protocols => [binary, compact]}),
+        TypesErl = filename:join(OutDir, "checkgate_types.erl"),
+        ?assert(lists:member(TypesErl, Stale)),
         ok
     after
         rm_rf(Dir)
@@ -465,6 +532,9 @@ write_idl(Dir) ->
 entry_for(Module, Generated) ->
     {value, Entry} = lists:search(fun(E) -> maps:get(module, E) =:= Module end, Generated),
     Entry.
+
+entry_source(Module, Generated) ->
+    maps:get(source, entry_for(Module, Generated)).
 
 %% Artifact contents keyed by file name, so outputs written to
 %% different directories compare byte-for-byte.

@@ -33,12 +33,14 @@ the in-process contract differs, it is deliberate.
 ### What you gain
 
 - **Specialized codecs on the hot path.** The emitter compiles a
-  per-struct wire codec into every generated module, and named struct
-  references dispatch straight into it — no descriptor interpretation
-  at runtime (the generic engine remains for introspection, inline
-  descriptors and as the equivalence reference). Measured several-fold
-  faster than the official 0.25.0 Erlang runtime on encode across all
-  three protocols, with decode ahead on every row (see
+  per-struct wire codec into every generated module for the selected
+  `protocols` subset (binary by default; the invocation opts into
+  compact and JSON), and named struct references dispatch straight
+  into it — no descriptor interpretation at runtime (the generic
+  engine remains for introspection, inline descriptors and as the
+  equivalence reference). Measured several-fold faster than the
+  official 0.25.0 Erlang runtime on encode across all three protocols,
+  with decode ahead on every row (see
   [Performance](docs/performance.md); reproducible with `./scripts/bench`).
 - **Errors are values.** Decoding answers `{error, trailing}` /
   `{error, truncated}` instead of throwing; a declared server
@@ -291,6 +293,13 @@ can be `-nominal` (`erl.type`) and enum member atoms can be lowercased
 (`erl.enum_case`); the full annotation set, precedence rules and
 namespaces live in the
 [Generator reference](docs/generator.md#codegen-annotations).
+
+Code generation carries the specialized wire codecs of the selected
+`protocols` subset — `binary` only by default, with compact and JSON
+left to the runtime's generic engines unless the invocation opts in
+(`protocols => [binary, compact, json]`, the `--protocols` CLI flag or
+the plugin's `{protocols, [...]}`); a left-out protocol keeps answering
+with identical bytes through the descriptor path.
 
 ## References
 

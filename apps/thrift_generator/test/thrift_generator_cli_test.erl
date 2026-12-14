@@ -23,6 +23,7 @@
 
 -export([
     command_shape_test/0,
+    gen_opts_protocols_test/0,
     command_rejects_legacy_test/0,
     format_error_test/0,
     format_error_list_test/0,
@@ -37,7 +38,7 @@
 ]).
 
 %% The explicit grammar: one dispatcher with three subcommands. Generate
-%% and check take the file operand, -o and all five axes (defaulting to
+%% and check take the file operand, -o and all six axes (defaulting to
 %% the library defaults, out_dir "src"); clean takes only -o. Parsing is
 %% argparse-level — `main/1' itself halts the emulator, so the shape is
 %% pinned here through command/0 and the suite's real escript runs.
@@ -60,9 +61,12 @@ command_shape_test() ->
             union_type => record,
             set => list,
             typedef_type => alias,
-            enum_case => preserve
+            enum_case => preserve,
+            protocols => <<"binary">>
         },
-        maps:with([file, out_dir, repr, union_type, set, typedef_type, enum_case], Gen)
+        maps:with(
+            [file, out_dir, repr, union_type, set, typedef_type, enum_case, protocols], Gen
+        )
     ),
     %% check: same option surface as generate
     {ok, Check, [_, "check"], _} = argparse:parse(
@@ -81,6 +85,8 @@ command_shape_test() ->
             "nominal",
             "--enum-case",
             "lower",
+            "--protocols",
+            "binary,compact",
             "--compact-errors"
         ],
         Cmd,
@@ -88,8 +94,15 @@ command_shape_test() ->
     ),
     ?assertEqual(<<"elsewhere">>, maps:get(out_dir, Check)),
     ?assertEqual(
-        #{repr => map, union_type => sum, set => sets, typedef_type => nominal, enum_case => lower},
-        maps:with([repr, union_type, set, typedef_type, enum_case], Check)
+        #{
+            repr => map,
+            union_type => sum,
+            set => sets,
+            typedef_type => nominal,
+            enum_case => lower,
+            protocols => <<"binary,compact">>
+        },
+        maps:with([repr, union_type, set, typedef_type, enum_case, protocols], Check)
     ),
     ?assertEqual(true, maps:get(compact_errors, Check)),
     %% help answers without the file operand (argparse would demand a
@@ -103,6 +116,32 @@ command_shape_test() ->
     ?assertEqual(<<"src">>, maps:get(out_dir, Clean)),
     {ok, CleanOut, _, _} = argparse:parse(["clean", "-o", "elsewhere"], Cmd, Opts),
     ?assertEqual(<<"elsewhere">>, maps:get(out_dir, CleanOut)),
+    ok.
+
+%% The --protocols projection through the exported gen_opts/2: the
+%% comma-separated string becomes the canonical atom subset (order
+%% fixed, duplicates dropped, whitespace around the commas tolerated);
+%% an unknown or empty name is a usage error, which halts — that path
+%% runs in the suite's real escript acceptance, not here.
+
+gen_opts_protocols_test() ->
+    Options = #{progname => "thrift_generator"},
+    %% the argparse default converts to the library default subset
+    Default = thrift_generator_cli:gen_opts(#{protocols => <<"binary">>}, Options),
+    ?assertEqual(#{protocols => [binary]}, Default),
+    %% a subset, spelled in any order, with duplicates and spaces
+    ?assertEqual(
+        #{protocols => [binary, json]},
+        thrift_generator_cli:gen_opts(#{protocols => <<" json ,binary, json ">>}, Options)
+    ),
+    ?assertEqual(
+        #{protocols => [binary, compact, json]},
+        thrift_generator_cli:gen_opts(#{protocols => <<"json,compact,json,binary">>}, Options)
+    ),
+    ?assertEqual(
+        #{protocols => [compact]},
+        thrift_generator_cli:gen_opts(#{protocols => <<"compact">>}, Options)
+    ),
     ok.
 
 %% The legacy grammar is not mapped onto the new one: an implicit file

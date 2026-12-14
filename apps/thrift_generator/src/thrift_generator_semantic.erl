@@ -54,14 +54,18 @@ triples before failing, where `Loc` is a line number or a
 
 %% Invocation-wide option axes of analyze/2 (mirrored by the generate
 %% and check frontends); every axis is optional and applies only where
-%% the IDL carries no explicit annotation.
+%% the IDL carries no explicit annotation. `protocols' rides the same
+%% map (the frontends pass one shared map through) but is an
+%% emission-level axis: the semantic pass reads its axes by key and
+%% never touches it.
 
 -type generate_semantic_opts() :: #{
     repr => record | map | native,
     union_type => record | sum,
     set => list | sets | ordset,
     typedef_type => alias | nominal,
-    enum_case => preserve | lower
+    enum_case => preserve | lower,
+    protocols => [binary | compact | json]
 }.
 
 %% Per-module analysis context. The `all_*` indexes cover every loaded

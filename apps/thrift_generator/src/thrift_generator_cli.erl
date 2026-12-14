@@ -21,7 +21,7 @@ Command-line front end (escript entry point).
 thrift_generator generate <file.thrift> [-o <out_dir>] [--repr record|map|native]
     [--union-type record|sum] [--set list|sets|ordset]
     [--typedef-type alias|nominal] [--enum-case preserve|lower]
-    [--compact-errors]
+    [--protocols binary,compact,json] [--compact-errors]
 thrift_generator check <file.thrift> [same options]
 thrift_generator clean [-o <out_dir>]
 ```
@@ -31,16 +31,20 @@ and the legacy `--check` flag are rejected with the usage instead of
 being folded into the grammar. Argument parsing rides on the stdlib
 `argparse` module (usage/help included) under one dispatcher with a
 spec per action; every action feeds the same normalized options map as
-the `thrift_generator` library (`out_dir` plus the five axes). `generate`
+the `thrift_generator` library (`out_dir` plus the six axes). `generate`
 runs the full pipeline (load with includes, semantic analysis, emit)
 and writes the generated Erlang sources to `out_dir` (default: `src`).
-The five option flags each pick the generated flavor for definitions
-without an explicit annotation of their own: `--repr` the value
-representation (`erl.struct_type`), `--union-type` the union
+The five representation flags each pick the generated flavor for
+definitions without an explicit annotation of their own: `--repr` the
+value representation (`erl.struct_type`), `--union-type` the union
 representation (`erl.union_type`), `--set` the in-process set
 implementation (`erl.set`), `--typedef-type` the typedef flavor
 (`erl.type`) and `--enum-case` the member atom casing (`erl.enum_case`);
-a file-wide namespace default overrides the flag for its file. `check`
+a file-wide namespace default overrides the flag for its file.
+`--protocols` is not an annotation axis: it selects which specialized
+wire codecs the types modules carry as a comma-separated subset of
+`binary,compact,json` (default: `binary`); left-out protocols keep
+working through the runtime's generic engines. `check`
 verifies instead of writing: every generated artifact must already
 exist in `out_dir` with the exact content this input would produce —
 drift (missing or stale files) exits 1, so the command works as a CI
@@ -57,6 +61,7 @@ shared with the rebar3 plugin through `format_error/1`.
 
 -export([main/1]).
 -export([command/0]).
+-export([gen_opts/2]).
 -export([format_error/1]).
 
 -define(PROGNAME, "thrift_generator").
@@ -106,7 +111,7 @@ run(Action, Parsed, Options) when Action =:= "generate"; Action =:= "check" ->
             %% it; a real invocation without the operand is a usage error
             parse_error("missing <file.thrift> operand", Options);
         File ->
-            GenOpts = gen_opts(Parsed),
+            GenOpts = gen_opts(Parsed, Options),
             Resolver = resolver(Parsed),
             case Action of
                 "generate" -> generate(File, GenOpts, Resolver);
@@ -119,10 +124,40 @@ run("clean", Parsed, _Options) ->
 %% The parsed generate/check options are exactly the library's options
 %% map: argparse already applied every default, so the projection just
 %% keeps the library keys (file, help, compact_errors never reach it).
+%% `protocols' is the one flag needing a conversion: it arrives as one
+%% comma-separated string and the library axis is a list of protocol
+%% atoms.
 
--spec gen_opts(argparse:arg_map()) -> thrift_generator:generate_opts().
-gen_opts(Parsed) ->
-    maps:with([out_dir, repr, union_type, set, typedef_type, enum_case], Parsed).
+-doc false.
+-spec gen_opts(argparse:arg_map(), #{progname => string()}) -> thrift_generator:generate_opts().
+gen_opts(Parsed, Options) ->
+    Base = maps:with([out_dir, repr, union_type, set, typedef_type, enum_case], Parsed),
+    Base#{protocols => protocols_opt(maps:get(protocols, Parsed), Options)}.
+
+%% Unknown or empty names are usage errors here, mirroring argparse's
+%% treatment of bad `{atom, [...]}': choices; the library normalizer
+%% never sees a half-converted value. `protocols_opt' is exercised
+%% through the exported gen_opts/2 (see the command/0 note).
+
+-spec protocols_opt(binary() | undefined, #{progname => string()}) -> [binary | compact | json].
+protocols_opt(undefined, _Options) ->
+    [binary];
+protocols_opt(Raw, Options) ->
+    Tokens = string:split(unicode:characters_to_list(Raw), ",", all),
+    Trimmed = [string:trim(Token) || Token <- Tokens],
+    case lists:all(fun valid_protocol/1, Trimmed) of
+        true ->
+            lists:usort([list_to_atom(Token) || Token <- Trimmed]);
+        false ->
+            parse_error(
+                "bad --protocols value: expected a comma-separated subset of binary,compact,json",
+                Options
+            )
+    end.
+
+-spec valid_protocol(string()) -> boolean().
+valid_protocol(Token) ->
+    lists:member(Token, ["binary", "compact", "json"]).
 
 -spec resolver(argparse:arg_map()) -> thrift_generator_diagnostic:source_fun().
 resolver(Parsed) ->
@@ -201,7 +236,7 @@ compact_errors_argument() ->
         ]
     }.
 
-%% The five generation axes plus -o and --compact-errors, named exactly
+%% The six generation axes plus -o and --compact-errors, named exactly
 %% like the library options.
 
 generate_arguments() ->
@@ -260,6 +295,19 @@ generate_arguments() ->
                 {"[--enum-case preserve|lower]", [
                     "member atom casing for enums without an explicit"
                     " erl.enum_case annotation (default: preserve)"
+                ]}
+        },
+        #{
+            name => protocols,
+            long => "-protocols",
+            type => binary,
+            default => <<"binary">>,
+            help =>
+                {"[--protocols binary,compact,json]", [
+                    "specialized wire codecs to emit, a comma-separated"
+                    " subset of binary,compact,json (default: binary);"
+                    " left-out protocols keep working through the"
+                    " runtime's generic engines"
                 ]}
         },
         compact_errors_argument()

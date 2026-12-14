@@ -22,7 +22,8 @@ ok = thrift_generator:check("src/ping.thrift", #{out_dir => "src"}),
 ```
 
 The options map (`#{}` = all defaults) names the output directory
-(`out_dir`, `"src"` by default) and carries five axes:
+(`out_dir`, `"src"` by default) and carries five annotation axes plus
+the codec-selection axis:
 
 | key | values | default |
 |---|---|---|
@@ -31,10 +32,11 @@ The options map (`#{}` = all defaults) names the output directory
 | `set` | `list \| sets \| ordset` | `list` |
 | `typedef_type` | `alias \| nominal` | `alias` |
 | `enum_case` | `preserve \| lower` | `preserve` |
+| `protocols` | non-empty subset of `binary`, `compact`, `json` | `[binary]` |
 
-Each axis applies only where the IDL carries no explicit annotation of
-its own. Precedence is strict and three-leveled, from weakest to
-strongest:
+The five axes above the line apply only where the IDL carries no
+explicit annotation of their own. Precedence is strict and
+three-leveled, from weakest to strongest:
 
 1. the invocation default (an options entry or a CLI/plugin flag);
 2. a file-wide annotation on the `namespace erl` (or `namespace *`)
@@ -44,6 +46,24 @@ strongest:
 A stronger level always wins; nothing collapses or reorders them.
 (`record` repr, `record` unions, `list` sets and `alias` typedefs
 inject nothing — the annotation-free defaults stay as they are.)
+
+`protocols` is **not** an annotation axis: there is no `erl.*` key and
+no per-file or per-definition override — one subset for the whole
+invocation. It selects which specialized wire codecs the generated
+types modules carry: the binary (wire) codecs, the compact ones, the
+JSON ones. The subset is canonicalized (duplicates dropped, fixed
+`binary, compact, json` order), so any spelling of the same subset
+produces byte-identical output and `check` freshness compares equal.
+A protocol left out of the subset emits nothing specialized and keeps
+working unchanged: the schema codec facade (`encode`/`decode` with
+`#{protocol => ...}`) dispatches to the runtime's generic descriptor
+engines, and the runtime's RPC dispatch falls back from the missing
+`service_info` codec hook to the descriptor path — same bytes, no
+one-pass fast path. The default is `[binary]` because binary is the
+only protocol the facade's one-pass repr codecs ride; an invocation
+that needs compact or JSON RPC hooks passes
+`protocols => [binary, compact, json]` to restore the full codec
+surface earlier releases emitted by default.
 
 Unknown keys and invalid values are returned as `{error,
 {unknown_option, Key}}` / `{error, {bad_option, {Key, Value, Allowed}}}`
@@ -95,6 +115,10 @@ The full flag set for `generate` and `check`:
 - `--enum-case preserve|lower` — the casing surfaced enum member atoms
   use (`erl.enum_case`) for enums without an explicit annotation
   (default: preserve);
+- `--protocols binary,compact,json` — a comma-separated subset naming
+  which specialized wire codecs to emit (default: `binary`); not an
+  annotation axis — one subset for the whole invocation, and left-out
+  protocols keep working through the runtime's generic engines;
 - `--compact-errors` — one-line error entries (see below).
 
 Errors render as rebar3/elp-style source excerpts — the offending
@@ -130,11 +154,12 @@ In the consumer project's `rebar.config`:
 {thrift, [
     {files, ["src/my_api.thrift"]},
     {out_dir, "src"},
-    {repr, record},        %% record | map | native
-    {union_type, record},  %% record | sum
-    {set, list},           %% list | sets | ordset
-    {typedef_type, alias}, %% alias | nominal
-    {enum_case, preserve}  %% preserve | lower
+    {repr, record},           %% record | map | native
+    {union_type, record},     %% record | sum
+    {set, list},              %% list | sets | ordset
+    {typedef_type, alias},    %% alias | nominal
+    {enum_case, preserve},    %% preserve | lower
+    {protocols, [binary]}     %% non-empty subset of binary|compact|json
 ]},
 
 %% regenerate before every compilation:
@@ -193,6 +218,16 @@ does not churn mtimes.
 
 Constants become zero-argument functions plus `-define` macros for
 scalars; enums get `<enum>_to_int/1` / `<enum>_from_int/1` helpers.
+
+Each types module also carries the specialized wire codecs of the
+selected `protocols` subset (binary only by default): per-struct
+`encode_<struct>_<protocol>/1` / `decode_<struct>_<protocol>/1` pairs,
+the per-protocol codec index (`binary_codec/1`, `compact_codec/1`,
+`json_codec/1`) and, for binary, the one-pass representation codecs
+behind `binary_repr_codec/2`. The `service_info` codecs map of a
+generated service carries the RPC hooks of exactly the selected
+protocols; the descriptor/introspection surface (`struct_info/1`,
+`encode`, `convert`, ...) is protocol-independent and always present.
 
 ## Namespaces
 
