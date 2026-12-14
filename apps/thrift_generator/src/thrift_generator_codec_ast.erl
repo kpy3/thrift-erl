@@ -98,6 +98,7 @@ their emitters.
     t_map_exact/0,
     t_map_loose/0,
     t_ok/1,
+    t_ok3/2,
     t_error/0,
     t_union/1,
     spec_form/3,
@@ -777,6 +778,13 @@ t_map_loose() ->
 -spec t_ok(ast()) -> ast().
 t_ok(Type) ->
     {type, ?ANNO, tuple, [{atom, ?ANNO, ok}, Type]}.
+
+%% The type-level mirror of `ok3/2': the flat `{ok, Value, Rest}' the
+%% decode entries answer.
+
+-spec t_ok3(ast(), ast()) -> ast().
+t_ok3(A, B) ->
+    {type, ?ANNO, tuple, [{atom, ?ANNO, ok}, A, B]}.
 
 -spec t_error() -> ast().
 t_error() ->

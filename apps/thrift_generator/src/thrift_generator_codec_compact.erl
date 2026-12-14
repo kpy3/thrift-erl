@@ -75,7 +75,6 @@ Forms are raw `erl_parse` trees like everywhere else in the generator;
     remote/3,
     tuple_t/1,
     tuple_pat/1,
-    tuple_t_type/1,
     cons/2,
     nil/0,
     list_lit/1,
@@ -123,6 +122,7 @@ Forms are raw `erl_parse` trees like everywhere else in the generator;
     t_map_exact/0,
     t_map_loose/0,
     t_ok/1,
+    t_ok3/2,
     t_error/0,
     t_union/1,
     fun_type/2,
@@ -520,7 +520,7 @@ decode_forms(S, Decode, FieldTypes, Plan, Enums) ->
                 fun_type(
                     [raw_type(binary)],
                     t_union([
-                        t_ok(tuple_t_type([t_map_loose(), raw_type(binary)])),
+                        t_ok3(t_map_loose(), raw_type(binary)),
                         at(more),
                         t_error()
                     ])

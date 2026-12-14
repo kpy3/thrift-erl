@@ -1169,6 +1169,21 @@ union_sum_repr_codecs(Config) ->
         end,
         [Bad0, Bad2]
     ),
+    %% the native flavor of the same malformed unions (OTP 29+)
+    case thrift_runtime_native:supported() of
+        true ->
+            lists:foreach(
+                fun(Bytes) ->
+                    ?assertEqual(
+                        two_pass_decode(U, Bytes, native),
+                        normalize(TypesMod:decode_sumrepr_u_wire_native(Bytes))
+                    )
+                end,
+                [Bad0, Bad2]
+            );
+        false ->
+            ok
+    end,
     %% -- the record-mode empty union: decode matches, encode errors
     %% union_empty like the two-pass path --
     ES = {struct, {ref, TypesMod, <<"EmptyS">>}},
@@ -1201,6 +1216,15 @@ union_sum_repr_codecs(Config) ->
         two_pass_decode(ES, ERBytes, map),
         normalize(TypesMod:decode_sumrepr_empty_s_wire_map(ERBytes))
     ),
+    case thrift_runtime_native:supported() of
+        true ->
+            ?assertEqual(
+                two_pass_decode(ES, ERBytes, native),
+                normalize(TypesMod:decode_sumrepr_empty_s_wire_native(ERBytes))
+            );
+        false ->
+            ok
+    end,
     %% -- the sum encode entries produce the two-pass bytes --
     {ok, UA} = two_pass_encode(U, {a, {sumrepr_inner, 42}}),
     {ok, UB2} = two_pass_encode(U, {b, <<"hi">>}),

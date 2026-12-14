@@ -222,7 +222,7 @@ encode_checkgate_point_wire_fields_f2(Value) ->
     end.
 
 -doc(false).
--spec decode_checkgate_point_wire(binary()) -> {ok, {#{binary() => term()}, binary()}} | more | {error, term()}.
+-spec decode_checkgate_point_wire(binary()) -> {ok, #{binary() => term()}, binary()} | more | {error, term()}.
 decode_checkgate_point_wire(Binary) when is_binary(Binary) ->
     decode_checkgate_point_wire_fields(Binary, 0, #{}).
 
@@ -314,7 +314,7 @@ binary_codec(_) ->
 
 -doc(false).
 -spec 'decode_checkgate_pinger$ping$params_wire'(binary()) ->
-                                                    {ok, {#{binary() => term()}, binary()}} | more | {error, term()}.
+                                                    {ok, #{binary() => term()}, binary()} | more | {error, term()}.
 'decode_checkgate_pinger$ping$params_wire'(Binary) when is_binary(Binary) ->
     'decode_checkgate_pinger$ping$params_wire_fields'(Binary, 0, #{}).
 
@@ -351,7 +351,7 @@ binary_codec(_) ->
 
 -doc(false).
 -spec 'decode_checkgate_pinger$ping$result_wire'(binary()) ->
-                                                    {ok, {#{binary() => term()}, binary()}} | more | {error, term()}.
+                                                    {ok, #{binary() => term()}, binary()} | more | {error, term()}.
 'decode_checkgate_pinger$ping$result_wire'(Binary) when is_binary(Binary) ->
     'decode_checkgate_pinger$ping$result_wire_fields'(Binary, 0, #{}).
 
@@ -842,7 +842,7 @@ encode_checkgate_point_compact_fields_f2(Value, _LastId) ->
     end.
 
 -doc(false).
--spec decode_checkgate_point_compact(binary()) -> {ok, {#{binary() => term()}, binary()}} | more | {error, term()}.
+-spec decode_checkgate_point_compact(binary()) -> {ok, #{binary() => term()}, binary()} | more | {error, term()}.
 decode_checkgate_point_compact(Binary) when is_binary(Binary) ->
     decode_checkgate_point_compact_fields(Binary, 0, #{}, 0).
 
@@ -967,7 +967,7 @@ compact_codec(_) ->
 
 -doc(false).
 -spec 'decode_checkgate_pinger$ping$params_compact'(binary()) ->
-                                                       {ok, {#{binary() => term()}, binary()}} | more | {error, term()}.
+                                                       {ok, #{binary() => term()}, binary()} | more | {error, term()}.
 'decode_checkgate_pinger$ping$params_compact'(Binary) when is_binary(Binary) ->
     'decode_checkgate_pinger$ping$params_compact_fields'(Binary, 0, #{}, 0).
 
@@ -1015,7 +1015,7 @@ compact_codec(_) ->
 
 -doc(false).
 -spec 'decode_checkgate_pinger$ping$result_compact'(binary()) ->
-                                                       {ok, {#{binary() => term()}, binary()}} | more | {error, term()}.
+                                                       {ok, #{binary() => term()}, binary()} | more | {error, term()}.
 'decode_checkgate_pinger$ping$result_compact'(Binary) when is_binary(Binary) ->
     'decode_checkgate_pinger$ping$result_compact_fields'(Binary, 0, #{}, 0).
 
@@ -1103,7 +1103,7 @@ encode_checkgate_point_json_fields_f2(Value, Comma, Acc) ->
     end.
 
 -doc(false).
--spec decode_checkgate_point_json(binary()) -> {ok, {#{binary() => term()}, binary()}} | more | {error, term()}.
+-spec decode_checkgate_point_json(binary()) -> {ok, #{binary() => term()}, binary()} | more | {error, term()}.
 decode_checkgate_point_json(Binary) when is_binary(Binary) ->
     case decode_checkgate_point_json_body(Binary) of
         {ok, Map, <<93,Rest/binary>>} ->
@@ -1510,7 +1510,7 @@ json_codec(_Name) ->
 
 -doc(false).
 -spec 'decode_checkgate_pinger$ping$params_json'(binary()) ->
-                                                    {ok, {#{binary() => term()}, binary()}} | more | {error, term()}.
+                                                    {ok, #{binary() => term()}, binary()} | more | {error, term()}.
 'decode_checkgate_pinger$ping$params_json'(Binary) when is_binary(Binary) ->
     case 'decode_checkgate_pinger$ping$params_json_body'(Binary) of
         {ok, Map, <<93,Rest/binary>>} ->
@@ -1596,7 +1596,7 @@ json_codec(_Name) ->
 
 -doc(false).
 -spec 'decode_checkgate_pinger$ping$result_json'(binary()) ->
-                                                    {ok, {#{binary() => term()}, binary()}} | more | {error, term()}.
+                                                    {ok, #{binary() => term()}, binary()} | more | {error, term()}.
 'decode_checkgate_pinger$ping$result_json'(Binary) when is_binary(Binary) ->
     case 'decode_checkgate_pinger$ping$result_json_body'(Binary) of
         {ok, Map, <<93,Rest/binary>>} ->
